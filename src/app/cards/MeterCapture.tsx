@@ -6,7 +6,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Alert, Box, Button, Checkbox, DateInput, Divider, EmptyState, FileUpload, Flex, Heading, Input, Link, LoadingSpinner, NumberInput,
   ProgressBar, Select, StatisticsItem, Statistics, StepIndicator, Table, TableBody, TableCell, TableHead, TableHeader,
-  TableRow, Tag, Text, hubspot,
+  TableRow, Tag, Text, Accordion, hubspot,
 } from '@hubspot/ui-extensions';
 import type { CrmContext } from '@hubspot/ui-extensions';
 
@@ -19,7 +19,9 @@ type Meter = {
   toCheck?: string[]; included?: boolean; supplier?: string | null; overrideReason?: string;
   registrySupplier?: string | null; registryCode?: string | null; registrySince?: string | null; registryNote?: string;
   registryCheck?: string | null; companyCheck?: string | null; knownPostcodes?: string[]; otherCompanies?: string[]; registryAddress?: string | null; registryPostcode?: string | null; mismatchChecked?: boolean; uprn?: string | null; meterSerial?: string | null;
-  existingId?: string | null; existingSupplier?: string | null; files?: string[];
+  existingId?: string | null; existingSupplier?: string | null; files?: string[]; alreadyOnDeal?: boolean; sameNumber?: number;
+  billCustomer?: string | null; billAddress?: string | null; billPostcode?: string | null; billKwh?: number | null; nameCheck?: string | null;
+  registryKwh?: number | null; registryProfile?: string | null; registryLdz?: string | null; registryEacDate?: string | null; registryStatus?: string;
   profileClass?: string | null; meterType?: string | null; ldz?: string | null; kva?: number | null; voltage?: string | null;
 };
 type UploadedFile = { id: number; name: string; extension: string; size: number };
@@ -75,6 +77,14 @@ const ownerCheck = (m: Meter) => {
   if (m.registryCheck === 'match' || m.registryCheck === 'same area') return false;
   return m.companyCheck !== 'match';
 };
+// Same rule as nameMatch in functions-src/lib/meters.js
+const NAME_NOISE = new Set(['LTD', 'LIMITED', 'PLC', 'LLP', 'LP', 'CO', 'COMPANY', 'THE', 'AND', 'OF', 'TA', 'TRADING', 'AS', 'UK', 'GROUP', 'HOLDINGS']);
+const nameWords = (v: string | null | undefined) => String(v || '').toUpperCase().replace(/&/g, ' AND ').replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter((w) => w && !NAME_NOISE.has(w));
+const sameName = (a: string | null | undefined, b: string | null | undefined) => {
+  const x = nameWords(a), y = new Set(nameWords(b));
+  if (!x.length || !y.size) return null;
+  return x.filter((w) => y.has(w)).length / Math.min(x.length, y.size) >= 0.6;
+};
 const ready = (m: Meter) => m.included === false || (m.valid && !!m.fuel && !!m.supplier && (!reasonNeeded(m) || (m.overrideReason || '').trim().length > 3)
   && (!ownerCheck(m) || !!m.mismatchChecked));
 
@@ -114,6 +124,8 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [manual, setManual] = useState({ number: '', fuel: 'Elec', ced: null as string | null });
+  const [manualError, setManualError] = useState('');
+  const [regCompany, setRegCompany] = useState<{ id: string; name: string } | null>(null);
 
   useEffect(() => { memory.set(dealId, { step, files, meters, log, problems }); }, [dealId, step, files, meters, log, problems]);
 
@@ -178,14 +190,15 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
     setStep(2); setBusy('Checking each meter'); setProgress(0);
     try {
       type Found = { number: string; existing: { id: string; supplier: string | null; ced: string | null; postcode: string | null;
-          profile: string | null; meterType: string | null; annualKwh: number | null; ldz: string | null; kva: number | null; voltage: string | null; otherCompanies?: string[] } | null;
+          profile: string | null; meterType: string | null; annualKwh: number | null; ldz: string | null; kva: number | null; voltage: string | null; otherCompanies?: string[]; onThisDeal?: boolean; sameNumber?: number } | null;
         registry: { status: string; source?: string; supplierName?: string | null; registryName?: string | null; supplierCode?: string; supplierSince?: string; address?: string;
-          postcode?: string; postcodeCheck?: string; companyCheck?: string; knownPostcodes?: string[]; annualKwh?: number; profile?: string | null; ldz?: string | null; uprn?: string | null; meterSerial?: string | null; message?: string } };
+          postcode?: string; postcodeCheck?: string; companyCheck?: string; nameCheck?: string; eacDate?: string | null; knownPostcodes?: string[]; annualKwh?: number; profile?: string | null; ldz?: string | null; uprn?: string | null; meterSerial?: string | null; message?: string } };
       const todo = ms.filter((m) => m.valid).map((m) => ({ number: m.number, fuel: m.fuel, postcode: m.postcode || null }));
       const found: Found[] = [];
       for (let k = 0; k < todo.length; k += 25) { // 25 per call keeps each call well under HubSpot's 15 s limit
-        const r = unwrap<{ error?: string; results?: Found[] }>(await hubspot.serverless('mc_lookup', { parameters: { dealId, meters: todo.slice(k, k + 25) } }));
+        const r = unwrap<{ error?: string; results?: Found[]; company?: { id: string; name: string } | null }>(await hubspot.serverless('mc_lookup', { parameters: { dealId, meters: todo.slice(k, k + 25) } }));
         if (r.error) throw new Error(r.error);
+        if (r.company) setRegCompany(r.company);
         found.push(...(r.results || []));
         setProgress(Math.round(((k + 25) / Math.max(todo.length, 1)) * 100));
       }
@@ -206,17 +219,22 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
         const x = by.get(m.number);
         if (!x) return m;
         const reg = x.registry;
-        const out: Meter = { ...m, existingId: x.existing?.id || null, existingSupplier: x.existing?.supplier || null, otherCompanies: x.existing?.otherCompanies || [], mismatchChecked: false };
+        const out: Meter = { ...m, existingId: x.existing?.id || null, existingSupplier: x.existing?.supplier || null, otherCompanies: x.existing?.otherCompanies || [], mismatchChecked: false,
+          alreadyOnDeal: !!x.existing?.onThisDeal, sameNumber: x.existing?.sameNumber || 0, registryStatus: reg.status,
+          // what the bill (or Excel, or the rep) said, kept before the registry fills anything in, for the comparison table
+          billAddress: m.billAddress !== undefined ? m.billAddress : m.address ?? null, billPostcode: m.billPostcode !== undefined ? m.billPostcode : m.postcode ?? null,
+          billKwh: m.billKwh !== undefined ? m.billKwh : m.annualKwh ?? null };
         if (reg.status === 'ok') {
           // registry wins for supplier, address, postcode and consumption; the bill's values stay in the draft for reference
           Object.assign(out, { registrySupplier: reg.supplierName || null, registryCode: reg.supplierCode || null, registrySince: reg.supplierSince || null,
             registryCheck: reg.postcodeCheck || null, companyCheck: reg.companyCheck || null, knownPostcodes: reg.knownPostcodes || [], registryAddress: reg.address || null, registryPostcode: reg.postcode || null,
-            address: reg.address || m.address, postcode: reg.postcode || m.postcode, annualKwh: reg.annualKwh ?? m.annualKwh ?? null,
-            uprn: reg.uprn || null, meterSerial: reg.meterSerial || null });
+            address: reg.address || out.billAddress, postcode: reg.postcode || out.billPostcode, annualKwh: reg.annualKwh ?? out.billKwh ?? null,
+            uprn: reg.uprn || null, meterSerial: reg.meterSerial || null, nameCheck: reg.nameCheck || null,
+            registryKwh: reg.annualKwh ?? null, registryProfile: reg.profile || null, registryLdz: reg.ldz || null, registryEacDate: reg.eacDate || null });
           if (reg.ldz && !m.ldz) out.ldz = reg.ldz;
           if (reg.profile && !m.profile && !m.profileClass) out.profileClass = reg.profile;
           if (reg.supplierCode && !reg.supplierName) out.registryNote = `Registry code ${reg.supplierCode}${reg.registryName ? ` (${reg.registryName})` : ''} isn't in Troo's supplier list yet`;
-          if (reg.postcodeCheck === 'mismatch') { out.address = m.address || reg.address; out.postcode = m.postcode || reg.postcode; }
+          if (reg.postcodeCheck === 'mismatch') { out.address = out.billAddress || reg.address; out.postcode = out.billPostcode || reg.postcode; }
         } else if (reg.status === 'not_found') out.registryNote = `${m.fuel === 'Gas' ? 'Xoserve' : 'Electralink'} has no record of this meter number`;
         else if (reg.status === 'error') out.registryNote = `Registry lookup failed: ${reg.message}`;
         if (!out.supplier) out.supplier = out.registrySupplier || m.billSupplierMatch || x.existing?.supplier || null;
@@ -262,10 +280,13 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
     setBusy('');
   };
 
-  const restart = () => { setChecks([]); setStep(0); setFiles([]); setMeters([]); setLog([]); setProblems([]); setPreview(null); setResult(null); setError(''); saveDraft([], []); };
+  const restart = () => { setChecks([]); setRegCompany(null); setManualError(''); setStep(0); setFiles([]); setMeters([]); setLog([]); setProblems([]); setPreview(null); setResult(null); setError(''); saveDraft([], []); };
   const addManual = () => {
     const digits = manual.number.replace(/\D/g, '');
     if (!digits) return;
+    const core = digits.length === 21 ? digits.slice(8) : digits;
+    if (meters.some((m) => m.number === core)) { setManualError(`${core} is already in the list`); return; }
+    setManualError('');
     setMeters((ms) => mergeMeters([...ms, { number: digits.length === 21 ? digits.slice(8) : digits, topLine: digits.length === 21 ? digits.slice(0, 8) : undefined,
       profile: digits.length === 21 ? digits.slice(0, 2) : undefined, fuel: manual.fuel as Fuel, valid: true, ced: manual.ced, source: 'Manual' }]));
     setManual({ number: '', fuel: manual.fuel, ced: null });
@@ -321,6 +342,7 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
             <DateInput name="mc" label="Contract end date" format="L" value={toDate(manual.ced)} onChange={(v) => setManual({ ...manual, ced: fromDate(v as DateVal | null) })} />
             <Button onClick={addManual} disabled={!manual.number.trim()}>Add</Button>
           </Flex>
+          {manualError ? <Text variant="microcopy" format={{ fontWeight: 'bold' }}>{manualError}: each meter can only be added once.</Text> : null}
           {meters.filter((m) => m.source === 'Manual').map((m) => <Text key={m.number}>{label(m)} {m.number} {m.ced ? `· CED ${uk(m.ced)}` : ''}</Text>)}
           <Flex direction="row" justify="end">
             <Button variant="primary" disabled={!files.length && !meters.length}
@@ -375,16 +397,81 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
                   <TableCell><Tag>{m.source}</Tag></TableCell>
                   <TableCell>
                     {!m.valid ? <Tag variant="error">Fix meter number</Tag>
-                      : m.existingId ? <Tag variant="info">In HubSpot: will link</Tag>
+                      : m.alreadyOnDeal ? <Tag variant="info">Already on this deal: no new meter</Tag>
+                      : m.existingId ? <Tag variant="info">Already in HubSpot: will link, not duplicate</Tag>
                       : (m.toCheck || []).length ? <Tag variant="warning">Check {(m.toCheck || []).join(', ')}</Tag>
                       : pricingGaps(m).length ? <Tag variant="warning">Needs {pricingGaps(m).join(', ')}</Tag>
                       : <Tag variant="success">Ready to price</Tag>}
                     {m.existingId && pricingGaps(m).length ? <Text variant="microcopy">Needs {pricingGaps(m).join(', ')}</Text> : null}
+                    {(m.sameNumber || 0) > 1 ? <Text variant="microcopy">HubSpot already has {m.sameNumber} meters with this number: the oldest is used. Ask an admin to merge them.</Text> : null}
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
+
+          {(() => {
+            const co = regCompany || ctx.company;
+            if (!co) return null;
+            const billNames = [...new Set(meters.filter((m) => m.included !== false && m.billCustomer).map((m) => String(m.billCustomer)))];
+            const billDiff = billNames.filter((n) => sameName(co.name, n) === false);
+            const regDiff = meters.filter((m) => m.included !== false && m.nameCheck === 'mismatch');
+            const regSame = meters.some((m) => m.included !== false && m.nameCheck === 'match');
+            return (
+              <Flex direction="column" gap="xs">
+                <Heading>Company name</Heading>
+                <Text>In HubSpot: <Text inline format={{ fontWeight: 'bold' }}>{co.name || '(no name)'}</Text></Text>
+                {billNames.map((n) => <Text key={n}>On the bill: {n} {billDiff.includes(n) ? <Tag variant="warning">Differs</Tag> : <Tag variant="success">Matches</Tag>}</Text>)}
+                <Text>In the registry: {regDiff.length ? <>{String(regDiff[0].registryAddress || '').split(',')[0]} <Tag variant="warning">Differs</Tag></>
+                  : regSame ? <>the supply address carries the company name <Tag variant="success">Matches</Tag></>
+                  : 'Electralink and Xoserve hold no customer name, and the supply address has no business name to compare'}</Text>
+                {billDiff.length || regDiff.length ? (
+                  <Alert title="Company name doesn't match" variant="warning">
+                    The bill or the registry shows a different name from HubSpot's company record. If the customer's legal name is the one on the bill, {' '}
+                    <Link href={recordUrl('0-2', co.id)}>edit the company name in HubSpot</Link> before sending the RFQ. If it's a different business, check this is the right deal and LOA.
+                  </Alert>
+                ) : null}
+              </Flex>
+            );
+          })()}
+
+          <Heading>Bill vs registry</Heading>
+          {meters.map((m, i) => {
+            if (m.included === false) return null;
+            const src = m.fuel === 'Gas' ? 'Xoserve' : 'Electralink';
+            const ok = m.registryStatus === 'ok';
+            const pc = (a?: string | null, b?: string | null) => String(a || '').replace(/\s/g, '').toUpperCase() === String(b || '').replace(/\s/g, '').toUpperCase();
+            const cmp = (bill: unknown, reg: unknown, same: boolean | null) => (!ok ? '' : bill == null || bill === '' || reg == null || reg === '' ? '—' : same ? 'Same' : 'Differs');
+            const kwhSame = m.billKwh && m.registryKwh ? Math.abs(m.billKwh - m.registryKwh) / m.registryKwh <= 0.1 : null;
+            const rows: [string, string, string, string][] = [
+              ['Supplier', m.billSupplierMatch || m.billSupplier || '', ok ? `${m.registrySupplier || m.registryCode || ''}${m.registrySince ? ` since ${uk(m.registrySince)}` : ''}` : '', cmp(m.billSupplierMatch, m.registrySupplier, m.billSupplierMatch === m.registrySupplier)],
+              ['Address', m.billAddress || '', ok ? m.registryAddress || '' : '', cmp(m.billAddress, m.registryAddress, sameName(m.billAddress, m.registryAddress) !== false)],
+              ['Postcode', m.billPostcode || '', ok ? m.registryPostcode || '' : '', cmp(m.billPostcode, m.registryPostcode, pc(m.billPostcode, m.registryPostcode))],
+              ['Annual consumption', kwh(m.billKwh), ok ? `${kwh(m.registryKwh)}${m.registryEacDate ? ` (from ${uk(m.registryEacDate)})` : ''}` : '', cmp(m.billKwh, m.registryKwh, kwhSame)],
+              ...(m.fuel === 'Gas'
+                ? [['Gas zone (LDZ)', '', ok ? m.registryLdz || '' : '', ok && m.registryLdz ? 'From registry' : ''] as [string, string, string, string],
+                  ['Meter serial', '', ok ? m.meterSerial || '' : '', ok && m.meterSerial ? 'From registry' : ''] as [string, string, string, string]]
+                : [['Profile class', m.profile || '', ok ? m.registryProfile || '' : '', cmp(m.profile, m.registryProfile, m.profile === m.registryProfile)] as [string, string, string, string]]),
+              ['Customer name', m.billCustomer || '', ok ? (m.nameCheck === 'match' ? 'In the supply address' : 'Not held by the registry') : '', ''],
+            ];
+            return (
+              <Accordion key={`cmp-${m.number}-${i}`} size="sm" defaultOpen={meters.length <= 3 || rows.some((r) => r[3] === 'Differs')}
+                title={`${label(m)} ${m.number}: ${m.source === 'Bill' ? 'bill' : m.source} vs ${src}${rows.some((r) => r[3] === 'Differs') ? ' (differences)' : ''}`}>
+                {!ok ? <Text variant="microcopy">{m.registryNote || `${src} wasn't checked for this meter`}</Text> : null}
+                <Table bordered>
+                  <TableHead><TableRow><TableHeader>Field</TableHeader><TableHeader>{m.source === 'Bill' ? 'From the bill' : `From ${m.source}`}</TableHeader><TableHeader>From {src}</TableHeader><TableHeader> </TableHeader></TableRow></TableHead>
+                  <TableBody>
+                    {rows.map(([f, b, r, c]) => (
+                      <TableRow key={f}>
+                        <TableCell>{f}</TableCell><TableCell>{b || '—'}</TableCell><TableCell>{r || '—'}</TableCell>
+                        <TableCell>{c === 'Differs' ? <Tag variant="warning">Differs</Tag> : c === 'Same' ? <Tag variant="success">Same</Tag> : <Text variant="microcopy">{c}</Text>}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </Accordion>
+            );
+          })}
 
           <Heading>Confirm each meter's current supplier and site</Heading>
           {meters.map((m, i) => (m.included === false ? null : (
