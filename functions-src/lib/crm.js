@@ -92,6 +92,32 @@ async function searchIn(type, property, values, properties) {
   return out;
 }
 
+// Meters by number. Exact match on either number property first; then, for numbers still not found, a
+// suffix match (a meter saved with its full 21-digit MPAN, top line and core, still counts). Returns
+// Map number -> [records], oldest first, so a number held by two meters is visible.
+async function findMeters(type, numbers, properties) {
+  const props = ['meter_number', 'bottom_line_meter_number__unique_identifier_'];
+  const want = [...new Set(numbers.map((n) => String(n).replace(/\D/g, '')).filter(Boolean))];
+  const hits = new Map(want.map((n) => [n, new Map()]));
+  const own = (rec, n) => props.some((p) => String(rec.properties[p] || '').replace(/\D/g, '').endsWith(n));
+  for (const p of props) for (const rec of await searchIn(type, p, want, [...new Set([...properties, ...props])])) {
+    for (const n of want) if (own(rec, n)) hits.get(n).set(rec.id, rec);
+  }
+  const missing = want.filter((n) => !hits.get(n).size);
+  for (let i = 0; i < missing.length; i += 5) {
+    const chunk = missing.slice(i, i + 5);
+    for (const p of props) {
+      const r = await api('POST', `/crm/v3/objects/${type}/search`, {
+        filterGroups: chunk.map((n) => ({ filters: [{ propertyName: p, operator: 'CONTAINS_TOKEN', value: `*${n}` }] })),
+        properties: [...new Set([...properties, ...props])], limit: 100,
+      });
+      if (r.status !== 200) continue; // the suffix pass is a safety net; exact matches already done
+      for (const rec of r.body.results || []) for (const n of chunk) if (own(rec, n)) hits.get(n).set(rec.id, rec);
+    }
+  }
+  return new Map([...hits].map(([n, m]) => [n, [...m.values()].sort((a, b) => Number(a.id) - Number(b.id))]));
+}
+
 async function batch(type, verb, inputs) {
   const out = [];
   for (let i = 0; i < inputs.length; i += 100) {
@@ -146,5 +172,5 @@ async function downloadFile(fileId) {
   return { bytes: Buffer.from(await res.arrayBuffer()), name: r.body.name, extension: String(r.body.extension || '').toLowerCase(), size: r.body.size };
 }
 
-module.exports = { objectTypes, pipelines, futureStage, associatedIds, batchRead, searchIn, batch, associate, unassociate,
+module.exports = { findMeters, objectTypes, pipelines, futureStage, associatedIds, batchRead, searchIn, batch, associate, unassociate,
   propertyOptions, writableDealProperties, downloadFile };

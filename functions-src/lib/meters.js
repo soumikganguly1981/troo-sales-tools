@@ -220,7 +220,7 @@ function billMeters(result, suppliers, source) {
       ced: ced.date, cedDayMissing: ced.dayMissing, cedText: x.contract_end_text || null,
       address: x.site_address || null, postcode: x.postcode ? formatPostcode(x.postcode) : null,
       annualKwh: x.annual_kwh ?? null, rates: x.rates || null,
-      billSupplier: result.supplier || null, billSupplierMatch: supplier,
+      billSupplier: result.supplier || null, billSupplierMatch: supplier, billCustomer: result.customer_name || null,
     };
   });
 }
@@ -300,6 +300,28 @@ function postcodeCheck(registry, given) {
   return 'mismatch';
 }
 
+// Company names: HubSpot's name against the name on the bill, or a business name in the registry address.
+// Legal suffixes, punctuation and filler words are ignored; a match needs most distinctive words in common.
+const NAME_NOISE = new Set(['LTD', 'LIMITED', 'PLC', 'LLP', 'LP', 'CO', 'COMPANY', 'THE', 'AND', 'OF', 'T/A', 'TA', 'TRADING', 'AS', 'UK', 'GROUP', 'HOLDINGS']);
+const nameWords = (s) => String(s || '').toUpperCase().replace(/&/g, ' AND ').replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter((w) => w && !NAME_NOISE.has(w));
+function nameMatch(a, b) {
+  const x = nameWords(a), y = nameWords(b);
+  if (!x.length || !y.length) return 'missing';
+  const ys = new Set(y);
+  const common = x.filter((w) => ys.has(w)).length;
+  return common / Math.min(x.length, y.length) >= 0.6 ? 'match' : 'mismatch';
+}
+// Does a registry address carry the company's name? Registries hold no customer name, but the first
+// address line is often the business name ("RIVERSIDE BAKERY, UNIT 4 ...").
+function addressNameCheck(companyName, address) {
+  const words = nameWords(companyName);
+  if (!words.length || !address) return 'missing';
+  const have = new Set(nameWords(address));
+  if (words.filter((w) => have.has(w)).length / words.length >= 0.6) return 'match';
+  const first = String(address).split(',')[0];
+  return /\b(LTD|LIMITED|PLC|LLP)\b/i.test(first) ? 'mismatch' : 'none'; // only a clear business name counts as a mismatch
+}
+
 // Does this meter need the rep to confirm it belongs to the deal's customer? Yes when the registry found it but
 // nothing ties its address to this customer (bill postcode, company postcode or one of the company's Sites),
 // or when the meter is already in HubSpot under a different company. Same rule in the card.
@@ -312,5 +334,5 @@ function ownerCheckNeeded(m) {
   return m.companyCheck !== 'match';
 }
 
-module.exports = { ownerCheckNeeded, postcodeCheck, missingForPricing, meterTypeOf, isHH, billMeters, mergeCheck, mpanCoreValid, parseMeterNumber, normaliseFuel, parseDate, parseMeterRows, addMonths, groupMeters,
+module.exports = { nameMatch, addressNameCheck, ownerCheckNeeded, postcodeCheck, missingForPricing, meterTypeOf, isHH, billMeters, mergeCheck, mpanCoreValid, parseMeterNumber, normaliseFuel, parseDate, parseMeterRows, addMonths, groupMeters,
   normPostcode, formatPostcode, siteKey, matchSite, matchSupplier, ratesText };
