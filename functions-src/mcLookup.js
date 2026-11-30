@@ -4,10 +4,10 @@
 // registry say (Electralink for electricity, Xoserve for gas; supplier code turned into Troo's name).
 const { ok, fail } = require('./lib/http');
 const { api } = require('./lib/http');
-const { objectTypes, searchIn, associatedIds, batchRead } = require('./lib/crm');
+const { objectTypes, findMeters, associatedIds, batchRead } = require('./lib/crm');
 const { supplierMap } = require('./lib/suppliers');
 const { lookup } = require('./lib/registry');
-const { postcodeCheck } = require('./lib/meters');
+const { postcodeCheck, addressNameCheck } = require('./lib/meters');
 
 const MAX = 50;
 const PARALLEL = 8; // registry calls take ~0.5 s each; 50 meters finish in a few seconds
@@ -30,16 +30,9 @@ exports.main = async (context) => {
     const props = ['meter_number', 'bottom_line_meter_number__unique_identifier_', 'mc_current_supplier', 'current_supplier', 'contract_end_date', 'postcode',
       'top_line_meter_number', 'mp_profile_class', 'meter_type', 'aq', 'consumption__kwh_', 'mp_gas_ldz', 'kva', 'mp_hh_voltage'];
     const numbers = meters.map((m) => String(m.number));
-    const found = [
-      ...(await searchIn(types.meters, 'meter_number', numbers, props)),
-      ...(await searchIn(types.meters, 'bottom_line_meter_number__unique_identifier_', numbers, props)),
-    ];
-    const byNumber = new Map();
-    for (const f of found) {
-      for (const n of [f.properties.meter_number, f.properties.bottom_line_meter_number__unique_identifier_]) {
-        if (n && !byNumber.has(String(n).trim())) byNumber.set(String(n).trim(), f);
-      }
-    }
+    const hits = await findMeters(types.meters, numbers, props);
+    const byNumber = new Map([...hits].filter(([, l]) => l.length).map(([n, l]) => [n, l[0]])); // oldest record wins
+    const found = [...hits.values()].flat();
     const { byCode } = await supplierMap();
 
     // The customer's own addresses: company postcode and its Sites. The registry address is checked against these.
@@ -47,8 +40,11 @@ exports.main = async (context) => {
     const companyIds = dealId ? await associatedIds('deals', dealId, 'companies') : [];
     const companyId = companyIds[0] || null;
     const known = [];
+    let company = null;
+    const onDeal = new Set(dealId ? (await associatedIds('deals', dealId, types.meters)).map(String) : []);
     if (companyId) {
       const c = await api('GET', `/crm/v3/objects/companies/${companyId}?properties=zip,name`);
+      company = { id: String(companyId), name: c.body?.properties?.name || '' };
       if (c.body?.properties?.zip) known.push(c.body.properties.zip);
       const siteIds = await associatedIds('companies', companyId, types.sites);
       for (const s of await batchRead(types.sites, siteIds, ['postal_code'])) if (s.properties.postal_code) known.push(s.properties.postal_code);
@@ -75,6 +71,7 @@ exports.main = async (context) => {
         reg.companyCheck = !known.length ? 'unknown'
           : known.some((k) => ['match', 'same area'].includes(postcodeCheck(reg.postcode, k))) ? 'match' : 'elsewhere';
         reg.knownPostcodes = [...new Set(known.map((k) => String(k).toUpperCase()))].slice(0, 5);
+        reg.nameCheck = company ? addressNameCheck(company.name, reg.address) : 'missing';
       }
       const otherCompanies = existing ? (owners.get(String(existing.id)) || []).filter((id) => id !== String(companyId)).map((id) => names.get(id) || `Company ${id}`) : [];
       results.push({
@@ -85,11 +82,12 @@ exports.main = async (context) => {
           profile: (String(existing.properties.top_line_meter_number || '').replace(/\D/g, '').slice(0, 2)) || existing.properties.mp_profile_class || null,
           meterType: existing.properties.meter_type || null, annualKwh: Number(existing.properties.aq) || Number(existing.properties.consumption__kwh_) || null,
           ldz: existing.properties.mp_gas_ldz || null, kva: Number(existing.properties.kva) || null, voltage: existing.properties.mp_hh_voltage || null,
-          otherCompanies } : null,
+          otherCompanies, onThisDeal: onDeal.has(String(existing.id)),
+          sameNumber: (hits.get(String(m.number).replace(/\D/g, '')) || []).length } : null,
         registry: reg,
       });
     }
-    return ok({ results });
+    return ok({ results, company });
   } catch (e) {
     return fail(500, `Lookup failed: ${e.message}`);
   }

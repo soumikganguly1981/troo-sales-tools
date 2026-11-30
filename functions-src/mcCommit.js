@@ -85,6 +85,9 @@ exports.main = async (context) => {
     if (bad.length) return fail(400, `Fix or untick these meter numbers first: ${bad.map((m) => m.number).join(', ')}`);
     const noReason = all.filter((m) => m.included !== false && m.registrySupplier && m.supplier !== m.registrySupplier && String(m.overrideReason || '').trim().length < 4);
     if (noReason.length) return fail(400, `Give a reason for changing the registry supplier on ${noReason.map((m) => m.number).join(', ')}`);
+    const counts = all.reduce((c, m) => c.set(String(m.number), (c.get(String(m.number)) || 0) + 1), new Map());
+    const twice = [...counts].filter(([, n]) => n > 1).map(([k]) => k);
+    if (twice.length) return fail(400, `These meter numbers are in the list more than once: ${twice.join(', ')}`);
     const unchecked = all.filter((m) => ownerCheckNeeded(m) && !m.mismatchChecked);
     if (unchecked.length) return fail(400, `Confirm ${unchecked.map((m) => m.number).join(', ')} belongs to this customer first: the registry address or the meter's current company doesn't match`);
 
@@ -126,12 +129,14 @@ exports.main = async (context) => {
     if (noSite.length) warnings.push(`No postcode, so no Site for: ${noSite.join(', ')}`);
     // which meters are already in HubSpot (matched by meter number)
     const numbers = all.map((m) => String(m.number));
-    const found = [...await crm.searchIn(types.meters, 'meter_number', numbers, ['meter_number']),
-      ...await crm.searchIn(types.meters, 'bottom_line_meter_number__unique_identifier_', numbers, ['bottom_line_meter_number__unique_identifier_'])];
+    // Never a second Meter with the same number: exact match, then a suffix match for 21-digit numbers.
+    // Where HubSpot already holds two, the oldest is used and the rep is told.
+    const hits = await crm.findMeters(types.meters, numbers, []);
     const idFor = new Map();
-    for (const f of found) {
-      const n = f.properties.meter_number || f.properties.bottom_line_meter_number__unique_identifier_;
-      if (n && !idFor.has(String(n).trim())) idFor.set(String(n).trim(), f.id);
+    for (const [n, list] of hits) {
+      if (!list.length) continue;
+      idFor.set(n, list[0].id);
+      if (list.length > 1) warnings.push(`${n} is on ${list.length} Meters in HubSpot already (${list.map((x) => x.id).join(', ')}); the oldest was updated. Merge the duplicates.`);
     }
     const groups = groupMeters(all, today);
     if (p.preview) {
