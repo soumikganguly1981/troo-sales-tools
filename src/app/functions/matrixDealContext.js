@@ -126,6 +126,29 @@ var require_crm = __commonJS({
       }
       return out;
     }
+    async function findMeters(type, numbers, properties) {
+      const props = ["meter_number", "bottom_line_meter_number__unique_identifier_"];
+      const want = [...new Set(numbers.map((n) => String(n).replace(/\D/g, "")).filter(Boolean))];
+      const hits = new Map(want.map((n) => [n, /* @__PURE__ */ new Map()]));
+      const own = (rec, n) => props.some((p) => String(rec.properties[p] || "").replace(/\D/g, "").endsWith(n));
+      for (const p of props) for (const rec of await searchIn(type, p, want, [.../* @__PURE__ */ new Set([...properties, ...props])])) {
+        for (const n of want) if (own(rec, n)) hits.get(n).set(rec.id, rec);
+      }
+      const missing = want.filter((n) => !hits.get(n).size);
+      for (let i = 0; i < missing.length; i += 5) {
+        const chunk = missing.slice(i, i + 5);
+        for (const p of props) {
+          const r = await api2("POST", `/crm/v3/objects/${type}/search`, {
+            filterGroups: chunk.map((n) => ({ filters: [{ propertyName: p, operator: "CONTAINS_TOKEN", value: `*${n}` }] })),
+            properties: [.../* @__PURE__ */ new Set([...properties, ...props])],
+            limit: 100
+          });
+          if (r.status !== 200) continue;
+          for (const rec of r.body.results || []) for (const n of chunk) if (own(rec, n)) hits.get(n).set(rec.id, rec);
+        }
+      }
+      return new Map([...hits].map(([n, m]) => [n, [...m.values()].sort((a, b) => Number(a.id) - Number(b.id))]));
+    }
     async function batch(type, verb, inputs) {
       const out = [];
       for (let i = 0; i < inputs.length; i += 100) {
@@ -176,6 +199,7 @@ var require_crm = __commonJS({
       return { bytes: Buffer.from(await res.arrayBuffer()), name: r.body.name, extension: String(r.body.extension || "").toLowerCase(), size: r.body.size };
     }
     module2.exports = {
+      findMeters,
       objectTypes: objectTypes2,
       pipelines,
       futureStage,

@@ -33347,6 +33347,29 @@ var require_crm = __commonJS({
       }
       return out;
     }
+    async function findMeters(type, numbers, properties) {
+      const props = ["meter_number", "bottom_line_meter_number__unique_identifier_"];
+      const want = [...new Set(numbers.map((n) => String(n).replace(/\D/g, "")).filter(Boolean))];
+      const hits = new Map(want.map((n) => [n, /* @__PURE__ */ new Map()]));
+      const own = (rec, n) => props.some((p) => String(rec.properties[p] || "").replace(/\D/g, "").endsWith(n));
+      for (const p of props) for (const rec of await searchIn(type, p, want, [.../* @__PURE__ */ new Set([...properties, ...props])])) {
+        for (const n of want) if (own(rec, n)) hits.get(n).set(rec.id, rec);
+      }
+      const missing = want.filter((n) => !hits.get(n).size);
+      for (let i = 0; i < missing.length; i += 5) {
+        const chunk = missing.slice(i, i + 5);
+        for (const p of props) {
+          const r = await api2("POST", `/crm/v3/objects/${type}/search`, {
+            filterGroups: chunk.map((n) => ({ filters: [{ propertyName: p, operator: "CONTAINS_TOKEN", value: `*${n}` }] })),
+            properties: [.../* @__PURE__ */ new Set([...properties, ...props])],
+            limit: 100
+          });
+          if (r.status !== 200) continue;
+          for (const rec of r.body.results || []) for (const n of chunk) if (own(rec, n)) hits.get(n).set(rec.id, rec);
+        }
+      }
+      return new Map([...hits].map(([n, m]) => [n, [...m.values()].sort((a, b) => Number(a.id) - Number(b.id))]));
+    }
     async function batch(type, verb, inputs) {
       const out = [];
       for (let i = 0; i < inputs.length; i += 100) {
@@ -33397,6 +33420,7 @@ var require_crm = __commonJS({
       return { bytes: Buffer.from(await res.arrayBuffer()), name: r.body.name, extension: String(r.body.extension || "").toLowerCase(), size: r.body.size };
     }
     module2.exports = {
+      findMeters,
       objectTypes: objectTypes2,
       pipelines,
       futureStage,
@@ -33953,7 +33977,8 @@ var require_meters = __commonJS({
           annualKwh: x.annual_kwh ?? null,
           rates: x.rates || null,
           billSupplier: result.supplier || null,
-          billSupplierMatch: supplier
+          billSupplierMatch: supplier,
+          billCustomer: result.customer_name || null
         };
       });
     }
@@ -34026,6 +34051,23 @@ var require_meters = __commonJS({
       if (a.length > 3 && b.length > 3 && a.slice(0, -3) === b.slice(0, -3)) return "same area";
       return "mismatch";
     }
+    var NAME_NOISE = /* @__PURE__ */ new Set(["LTD", "LIMITED", "PLC", "LLP", "LP", "CO", "COMPANY", "THE", "AND", "OF", "T/A", "TA", "TRADING", "AS", "UK", "GROUP", "HOLDINGS"]);
+    var nameWords = (s) => String(s || "").toUpperCase().replace(/&/g, " AND ").replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter((w) => w && !NAME_NOISE.has(w));
+    function nameMatch(a, b) {
+      const x = nameWords(a), y = nameWords(b);
+      if (!x.length || !y.length) return "missing";
+      const ys = new Set(y);
+      const common = x.filter((w) => ys.has(w)).length;
+      return common / Math.min(x.length, y.length) >= 0.6 ? "match" : "mismatch";
+    }
+    function addressNameCheck(companyName, address) {
+      const words = nameWords(companyName);
+      if (!words.length || !address) return "missing";
+      const have = new Set(nameWords(address));
+      if (words.filter((w) => have.has(w)).length / words.length >= 0.6) return "match";
+      const first = String(address).split(",")[0];
+      return /\b(LTD|LIMITED|PLC|LLP)\b/i.test(first) ? "mismatch" : "none";
+    }
     function ownerCheckNeeded(m) {
       if (!m || m.included === false) return false;
       if (m.otherCompanies && m.otherCompanies.length) return true;
@@ -34035,6 +34077,8 @@ var require_meters = __commonJS({
       return m.companyCheck !== "match";
     }
     module2.exports = {
+      nameMatch,
+      addressNameCheck,
       ownerCheckNeeded,
       postcodeCheck,
       missingForPricing,

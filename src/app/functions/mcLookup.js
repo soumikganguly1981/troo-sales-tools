@@ -107,7 +107,7 @@ var require_crm = __commonJS({
       }
       return out;
     }
-    async function searchIn2(type, property, values, properties) {
+    async function searchIn(type, property, values, properties) {
       const out = [];
       const uniq = [...new Set(values.filter(Boolean).map(String))];
       for (let i = 0; i < uniq.length; i += 100) {
@@ -125,6 +125,29 @@ var require_crm = __commonJS({
         } while (after);
       }
       return out;
+    }
+    async function findMeters2(type, numbers, properties) {
+      const props = ["meter_number", "bottom_line_meter_number__unique_identifier_"];
+      const want = [...new Set(numbers.map((n) => String(n).replace(/\D/g, "")).filter(Boolean))];
+      const hits = new Map(want.map((n) => [n, /* @__PURE__ */ new Map()]));
+      const own = (rec, n) => props.some((p) => String(rec.properties[p] || "").replace(/\D/g, "").endsWith(n));
+      for (const p of props) for (const rec of await searchIn(type, p, want, [.../* @__PURE__ */ new Set([...properties, ...props])])) {
+        for (const n of want) if (own(rec, n)) hits.get(n).set(rec.id, rec);
+      }
+      const missing = want.filter((n) => !hits.get(n).size);
+      for (let i = 0; i < missing.length; i += 5) {
+        const chunk = missing.slice(i, i + 5);
+        for (const p of props) {
+          const r = await api2("POST", `/crm/v3/objects/${type}/search`, {
+            filterGroups: chunk.map((n) => ({ filters: [{ propertyName: p, operator: "CONTAINS_TOKEN", value: `*${n}` }] })),
+            properties: [.../* @__PURE__ */ new Set([...properties, ...props])],
+            limit: 100
+          });
+          if (r.status !== 200) continue;
+          for (const rec of r.body.results || []) for (const n of chunk) if (own(rec, n)) hits.get(n).set(rec.id, rec);
+        }
+      }
+      return new Map([...hits].map(([n, m]) => [n, [...m.values()].sort((a, b) => Number(a.id) - Number(b.id))]));
     }
     async function batch(type, verb, inputs) {
       const out = [];
@@ -176,12 +199,13 @@ var require_crm = __commonJS({
       return { bytes: Buffer.from(await res.arrayBuffer()), name: r.body.name, extension: String(r.body.extension || "").toLowerCase(), size: r.body.size };
     }
     module2.exports = {
+      findMeters: findMeters2,
       objectTypes: objectTypes2,
       pipelines,
       futureStage,
       associatedIds: associatedIds2,
       batchRead: batchRead2,
-      searchIn: searchIn2,
+      searchIn,
       batch,
       associate,
       unassociate,
@@ -782,7 +806,8 @@ var require_meters = __commonJS({
           annualKwh: x.annual_kwh ?? null,
           rates: x.rates || null,
           billSupplier: result.supplier || null,
-          billSupplierMatch: supplier
+          billSupplierMatch: supplier,
+          billCustomer: result.customer_name || null
         };
       });
     }
@@ -855,6 +880,23 @@ var require_meters = __commonJS({
       if (a.length > 3 && b.length > 3 && a.slice(0, -3) === b.slice(0, -3)) return "same area";
       return "mismatch";
     }
+    var NAME_NOISE = /* @__PURE__ */ new Set(["LTD", "LIMITED", "PLC", "LLP", "LP", "CO", "COMPANY", "THE", "AND", "OF", "T/A", "TA", "TRADING", "AS", "UK", "GROUP", "HOLDINGS"]);
+    var nameWords = (s) => String(s || "").toUpperCase().replace(/&/g, " AND ").replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter((w) => w && !NAME_NOISE.has(w));
+    function nameMatch(a, b) {
+      const x = nameWords(a), y = nameWords(b);
+      if (!x.length || !y.length) return "missing";
+      const ys = new Set(y);
+      const common = x.filter((w) => ys.has(w)).length;
+      return common / Math.min(x.length, y.length) >= 0.6 ? "match" : "mismatch";
+    }
+    function addressNameCheck2(companyName, address) {
+      const words = nameWords(companyName);
+      if (!words.length || !address) return "missing";
+      const have = new Set(nameWords(address));
+      if (words.filter((w) => have.has(w)).length / words.length >= 0.6) return "match";
+      const first = String(address).split(",")[0];
+      return /\b(LTD|LIMITED|PLC|LLP)\b/i.test(first) ? "mismatch" : "none";
+    }
     function ownerCheckNeeded(m) {
       if (!m || m.included === false) return false;
       if (m.otherCompanies && m.otherCompanies.length) return true;
@@ -864,6 +906,8 @@ var require_meters = __commonJS({
       return m.companyCheck !== "match";
     }
     module2.exports = {
+      nameMatch,
+      addressNameCheck: addressNameCheck2,
       ownerCheckNeeded,
       postcodeCheck: postcodeCheck2,
       missingForPricing,
@@ -891,10 +935,10 @@ var require_meters = __commonJS({
 // functions-src/mcLookup.js
 var { ok, fail } = require_http();
 var { api } = require_http();
-var { objectTypes, searchIn, associatedIds, batchRead } = require_crm();
+var { objectTypes, findMeters, associatedIds, batchRead } = require_crm();
 var { supplierMap } = require_suppliers2();
 var { lookup } = require_registry();
-var { postcodeCheck } = require_meters();
+var { postcodeCheck, addressNameCheck } = require_meters();
 var MAX = 50;
 var PARALLEL = 8;
 async function mapLimit(items, limit, fn) {
@@ -931,23 +975,19 @@ exports.main = async (context) => {
       "mp_hh_voltage"
     ];
     const numbers = meters.map((m) => String(m.number));
-    const found = [
-      ...await searchIn(types.meters, "meter_number", numbers, props),
-      ...await searchIn(types.meters, "bottom_line_meter_number__unique_identifier_", numbers, props)
-    ];
-    const byNumber = /* @__PURE__ */ new Map();
-    for (const f of found) {
-      for (const n of [f.properties.meter_number, f.properties.bottom_line_meter_number__unique_identifier_]) {
-        if (n && !byNumber.has(String(n).trim())) byNumber.set(String(n).trim(), f);
-      }
-    }
+    const hits = await findMeters(types.meters, numbers, props);
+    const byNumber = new Map([...hits].filter(([, l]) => l.length).map(([n, l]) => [n, l[0]]));
+    const found = [...hits.values()].flat();
     const { byCode } = await supplierMap();
     const dealId = /^\d+$/.test(String(p.dealId || "")) ? String(p.dealId) : null;
     const companyIds = dealId ? await associatedIds("deals", dealId, "companies") : [];
     const companyId = companyIds[0] || null;
     const known = [];
+    let company = null;
+    const onDeal = new Set(dealId ? (await associatedIds("deals", dealId, types.meters)).map(String) : []);
     if (companyId) {
       const c = await api("GET", `/crm/v3/objects/companies/${companyId}?properties=zip,name`);
+      company = { id: String(companyId), name: c.body?.properties?.name || "" };
       if (c.body?.properties?.zip) known.push(c.body.properties.zip);
       const siteIds = await associatedIds("companies", companyId, types.sites);
       for (const s of await batchRead(types.sites, siteIds, ["postal_code"])) if (s.properties.postal_code) known.push(s.properties.postal_code);
@@ -971,6 +1011,7 @@ exports.main = async (context) => {
         reg.postcodeCheck = postcodeCheck(reg.postcode, m.postcode || existing?.properties.postcode);
         reg.companyCheck = !known.length ? "unknown" : known.some((k) => ["match", "same area"].includes(postcodeCheck(reg.postcode, k))) ? "match" : "elsewhere";
         reg.knownPostcodes = [...new Set(known.map((k) => String(k).toUpperCase()))].slice(0, 5);
+        reg.nameCheck = company ? addressNameCheck(company.name, reg.address) : "missing";
       }
       const otherCompanies = existing ? (owners.get(String(existing.id)) || []).filter((id) => id !== String(companyId)).map((id) => names.get(id) || `Company ${id}`) : [];
       results.push({
@@ -987,12 +1028,14 @@ exports.main = async (context) => {
           ldz: existing.properties.mp_gas_ldz || null,
           kva: Number(existing.properties.kva) || null,
           voltage: existing.properties.mp_hh_voltage || null,
-          otherCompanies
+          otherCompanies,
+          onThisDeal: onDeal.has(String(existing.id)),
+          sameNumber: (hits.get(String(m.number).replace(/\D/g, "")) || []).length
         } : null,
         registry: reg
       });
     }
-    return ok({ results });
+    return ok({ results, company });
   } catch (e) {
     return fail(500, `Lookup failed: ${e.message}`);
   }
