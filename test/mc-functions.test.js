@@ -44,8 +44,14 @@ routes['GET /crm/v3/objects/companies/20'] = () => [200, { properties: { name: '
 routes[`GET /crm/v4/objects/companies/20/associations/${SITE}`] = () => [200, { results: [{ toObjectId: 601 }] }];
 routes[`POST /crm/v3/objects/${SITE}/batch/read`] = () => [200, { results: [{ id: '601', properties: { address: '22 Market Street, Bradford', postal_code: 'BD1 1LA' } }] }];
 // meter 1055566677785 is already in HubSpot (id 501) and on this deal
-routes[`POST /crm/v3/objects/${METER}/search`] = (b) => [200, { results: b.filterGroups[0].filters[0].propertyName === 'meter_number' && b.filterGroups[0].filters[0].values.includes('1055566677785')
-  ? [{ id: '501', properties: { meter_number: '1055566677785' } }] : [] }];
+// 1099999999998 is held as a full 21-digit MPAN (top line + core) on meter 502: found by the suffix pass
+routes[`POST /crm/v3/objects/${METER}/search`] = (b) => {
+  const f = b.filterGroups[0].filters[0];
+  if (f.operator === 'CONTAINS_TOKEN') return [200, { results: b.filterGroups.some((g) => g.filters[0].value === '*1099999999998' && g.filters[0].propertyName === 'meter_number')
+    ? [{ id: '502', properties: { meter_number: '058016241099999999998' } }] : [] }];
+  return [200, { results: f.propertyName === 'meter_number' && f.values.includes('1055566677785')
+    ? [{ id: '501', properties: { meter_number: '1055566677785' } }] : [] }];
+};
 routes['POST /crm/v3/objects/deals/search'] = () => [200, { results: [] }];
 
 const meters = [
@@ -216,4 +222,32 @@ test('commit refuses a meter that needs the ownership tick', async () => {
     registryPostcode: 'B98 9HE', registryCheck: 'missing', companyCheck: 'elsewhere' }] } });
   assert.equal(r.statusCode, 400);
   assert.match(r.body.message || r.body.error || JSON.stringify(r.body), /belongs to this customer/);
+});
+
+test('lookup: meter already on the deal, and a 21-digit stored MPAN, are found (no duplicates)', async () => {
+  const { main } = require('../src/app/functions/mcLookup');
+  const r = await main({ parameters: { dealId: '10', meters: [{ number: '1055566677785', fuel: 'Electricity' }, { number: '1099999999998', fuel: 'Electricity' }] } });
+  const by = Object.fromEntries(r.body.results.map((x) => [x.number, x]));
+  assert.equal(by['1055566677785'].existing.id, '501');
+  assert.equal(by['1055566677785'].existing.onThisDeal, true);
+  assert.equal(by['1099999999998'].existing.id, '502');
+  assert.equal(r.body.company.name, 'Riverside Bakery Ltd');
+});
+
+test('commit refuses the same meter number twice in one save', async () => {
+  const { main } = require('../src/app/functions/mcCommit');
+  const m = { number: '1100011559224', fuel: 'Elec', valid: true, supplier: 'EDF Energy', ced: '2027-03-31' };
+  const r = await main({ parameters: { dealId: '10', meters: [m, { ...m }] } });
+  assert.equal(r.statusCode, 400);
+  assert.match(JSON.stringify(r.body), /more than once/);
+});
+
+test('company names: legal suffixes ignored; registry address only counts when it names a business', () => {
+  const { nameMatch, addressNameCheck } = require('../functions-src/lib/meters');
+  assert.equal(nameMatch('Elliscombe Farm Limited', 'ELLISCOMBE FARM LTD'), 'match');
+  assert.equal(nameMatch('Elliscombe Farm Limited', 'Riverside Bakery Ltd'), 'mismatch');
+  assert.equal(nameMatch('Elliscombe Farm Limited', ''), 'missing');
+  assert.equal(addressNameCheck('Riverside Bakery Ltd', 'RIVERSIDE BAKERY, UNIT 4, MILL LANE, LEEDS'), 'match');
+  assert.equal(addressNameCheck('Elliscombe Farm Limited', 'HILTON MOOR FARM HOUSE, EVENWOOD GATE'), 'none');
+  assert.equal(addressNameCheck('Elliscombe Farm Limited', 'ACME PACKAGING LTD, UNIT 2, B98 9HE'), 'mismatch');
 });
