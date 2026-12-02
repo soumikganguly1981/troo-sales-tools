@@ -412,6 +412,9 @@ var require_meters = __commonJS({
       const supplier = !result.supplier ? null : typeof suppliers === "function" ? (suppliers(result.supplier) || {}).name || null : matchSupplier(result.supplier, suppliers || []) || null;
       return (result.meters || []).map((x) => {
         const meter = parseMeterNumber(x.supply_number, x.fuel);
+        const top = String(x.mpan_top_line || "").replace(/\D/g, "");
+        if (meter.fuel === "Elec" && !meter.topLine && top.length === 8) Object.assign(meter, { topLine: top, profile: top.slice(0, 2) });
+        if (meter.topLine && meter.topLine.length === 8) meter.llf = meter.topLine.slice(5, 8);
         const printed = parseDate(x.contract_end_text);
         const ced = printed.date ? printed : parseDate(x.contract_end_date);
         return {
@@ -586,6 +589,8 @@ function meterProps(m, ctx) {
     meter_number: m.number,
     bottom_line_meter_number__unique_identifier_: m.number,
     top_line_meter_number: m.topLine,
+    mp_llf: m.llf ? String(m.llf).replace(/\D/g, "") || void 0 : void 0,
+    mp_ssc: m.ssc ? String(m.ssc).replace(/\D/g, "") || void 0 : void 0,
     contract_end_date: m.ced,
     consumption__kwh_: m.annualKwh,
     aq: m.fuel === "Gas" ? m.annualKwh : null,

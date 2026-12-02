@@ -486,7 +486,9 @@ var require_registry = __commonJS({
         postcode,
         annualKwh: num(rec.total_eac),
         eacDate: isoDate(rec.eac_efd),
-        profile: /^0[0-8]$/.test(profile) ? profile : null
+        profile: /^0[0-8]$/.test(profile) ? profile : null,
+        llf: (str(pick(rec, /^(llfc?(_id)?|line_loss_factor(_class)?(_id)?)$/i)).match(/^\d{1,3}$/) || [null])[0]?.padStart(3, "0") || null,
+        ssc: (str(pick(rec, /^(ssc(_id)?|standard_settlement_config(uration)?(_id)?)$/i)).match(/^\d{1,4}$/) || [null])[0]?.padStart(4, "0") || null
       };
     }
     async function lookupElectricity(mpan) {
@@ -793,6 +795,9 @@ var require_meters = __commonJS({
       const supplier = !result.supplier ? null : typeof suppliers === "function" ? (suppliers(result.supplier) || {}).name || null : matchSupplier(result.supplier, suppliers || []) || null;
       return (result.meters || []).map((x) => {
         const meter = parseMeterNumber(x.supply_number, x.fuel);
+        const top = String(x.mpan_top_line || "").replace(/\D/g, "");
+        if (meter.fuel === "Elec" && !meter.topLine && top.length === 8) Object.assign(meter, { topLine: top, profile: top.slice(0, 2) });
+        if (meter.topLine && meter.topLine.length === 8) meter.llf = meter.topLine.slice(5, 8);
         const printed = parseDate(x.contract_end_text);
         const ced = printed.date ? printed : parseDate(x.contract_end_date);
         return {
@@ -972,7 +977,9 @@ exports.main = async (context) => {
       "consumption__kwh_",
       "mp_gas_ldz",
       "kva",
-      "mp_hh_voltage"
+      "mp_hh_voltage",
+      "mp_llf",
+      "mp_ssc"
     ];
     const numbers = meters.map((m) => String(m.number));
     const hits = await findMeters(types.meters, numbers, props);
@@ -1023,6 +1030,8 @@ exports.main = async (context) => {
           postcode: existing.properties.postcode || null,
           // pricing data already on the meter, used to fill gaps
           profile: String(existing.properties.top_line_meter_number || "").replace(/\D/g, "").slice(0, 2) || existing.properties.mp_profile_class || null,
+          llf: existing.properties.mp_llf || (String(existing.properties.top_line_meter_number || "").replace(/\D/g, "").length === 8 ? String(existing.properties.top_line_meter_number).replace(/\D/g, "").slice(5, 8) : null),
+          ssc: existing.properties.mp_ssc || null,
           meterType: existing.properties.meter_type || null,
           annualKwh: Number(existing.properties.aq) || Number(existing.properties.consumption__kwh_) || null,
           ldz: existing.properties.mp_gas_ldz || null,
