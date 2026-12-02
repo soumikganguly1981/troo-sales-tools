@@ -46,6 +46,8 @@ function meterProps(m, ctx) {
     meter_number: m.number,
     bottom_line_meter_number__unique_identifier_: m.number,
     top_line_meter_number: m.topLine,
+    mp_llf: m.llf ? String(m.llf).replace(/\D/g, '') || undefined : undefined,
+    mp_ssc: m.ssc ? String(m.ssc).replace(/\D/g, '') || undefined : undefined,
     contract_end_date: m.ced,
     consumption__kwh_: m.annualKwh,
     aq: m.fuel === 'Gas' ? m.annualKwh : null,

@@ -10,7 +10,7 @@ const { FAMILY } = require('./lib/families');
 
 const PROPS = ['utility', 'meter_number', 'bottom_line_meter_number__unique_identifier_', 'top_line_meter_number', 'meter_type', 'aq',
   'consumption__kwh_', 'latest_end_date', 'kva', 'mc_current_supplier', 'current_contract_supplier',
-  'mp_band', 'mp_day_share_pct', 'mp_hh_voltage', 'mp_metering', 'mp_gas_ldz', 'mp_gas_exit_zone', 'mp_profile_class'];
+  'mp_band', 'mp_day_share_pct', 'mp_hh_voltage', 'mp_metering', 'mp_gas_ldz', 'mp_gas_exit_zone', 'mp_profile_class', 'mp_llf', 'mp_ssc'];
 const addDay = (iso) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); };
 
 exports.main = async (context) => {

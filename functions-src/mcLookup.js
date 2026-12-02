@@ -28,7 +28,7 @@ exports.main = async (context) => {
     if (!meters.length) return ok({ results: [] });
     const types = await objectTypes();
     const props = ['meter_number', 'bottom_line_meter_number__unique_identifier_', 'mc_current_supplier', 'current_supplier', 'contract_end_date', 'postcode',
-      'top_line_meter_number', 'mp_profile_class', 'meter_type', 'aq', 'consumption__kwh_', 'mp_gas_ldz', 'kva', 'mp_hh_voltage'];
+      'top_line_meter_number', 'mp_profile_class', 'meter_type', 'aq', 'consumption__kwh_', 'mp_gas_ldz', 'kva', 'mp_hh_voltage', 'mp_llf', 'mp_ssc'];
     const numbers = meters.map((m) => String(m.number));
     const hits = await findMeters(types.meters, numbers, props);
     const byNumber = new Map([...hits].filter(([, l]) => l.length).map(([n, l]) => [n, l[0]])); // oldest record wins
@@ -80,6 +80,8 @@ exports.main = async (context) => {
           ced: existing.properties.contract_end_date || null, postcode: existing.properties.postcode || null,
           // pricing data already on the meter, used to fill gaps
           profile: (String(existing.properties.top_line_meter_number || '').replace(/\D/g, '').slice(0, 2)) || existing.properties.mp_profile_class || null,
+          llf: existing.properties.mp_llf || (String(existing.properties.top_line_meter_number || '').replace(/\D/g, '').length === 8 ? String(existing.properties.top_line_meter_number).replace(/\D/g, '').slice(5, 8) : null),
+          ssc: existing.properties.mp_ssc || null,
           meterType: existing.properties.meter_type || null, annualKwh: Number(existing.properties.aq) || Number(existing.properties.consumption__kwh_) || null,
           ldz: existing.properties.mp_gas_ldz || null, kva: Number(existing.properties.kva) || null, voltage: existing.properties.mp_hh_voltage || null,
           otherCompanies, onThisDeal: onDeal.has(String(existing.id)),
