@@ -97,6 +97,8 @@ function parseElectralink(rec) {
     annualKwh: num(rec.total_eac),
     eacDate: isoDate(rec.eac_efd),
     profile: /^0[0-8]$/.test(profile) ? profile : null,
+    llf: (str(pick(rec, /^(llfc?(_id)?|line_loss_factor(_class)?(_id)?)$/i)).match(/^\d{1,3}$/) || [null])[0]?.padStart(3, '0') || null,
+    ssc: (str(pick(rec, /^(ssc(_id)?|standard_settlement_config(uration)?(_id)?)$/i)).match(/^\d{1,4}$/) || [null])[0]?.padStart(4, '0') || null,
   };
 }
 

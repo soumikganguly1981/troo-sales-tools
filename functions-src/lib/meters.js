@@ -213,6 +213,9 @@ function billMeters(result, suppliers, source) {
     ? ((suppliers(result.supplier) || {}).name || null) : (matchSupplier(result.supplier, suppliers || []) || null);
   return (result.meters || []).map((x) => {
     const meter = parseMeterNumber(x.supply_number, x.fuel);
+    const top = String(x.mpan_top_line || '').replace(/\D/g, '');
+    if (meter.fuel === 'Elec' && !meter.topLine && top.length === 8) Object.assign(meter, { topLine: top, profile: top.slice(0, 2) });
+    if (meter.topLine && meter.topLine.length === 8) meter.llf = meter.topLine.slice(5, 8); // profile 2, MTC 3, line loss factor 3
     const printed = parseDate(x.contract_end_text);
     const ced = printed.date ? printed : parseDate(x.contract_end_date);
     return {
