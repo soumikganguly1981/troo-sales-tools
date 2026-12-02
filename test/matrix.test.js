@@ -129,7 +129,8 @@ test('no-price reason names the real blocker: a start date past the book window'
   assert.match(r.missing[0].reason, /after the latest start this book quotes \(30\/11\/2027\)/);
 });
 
-// Corona Energy MHHS book (sample of the 2 Dec 2026 flat file, distributor 14): priced by line loss factor
+// Corona Energy MHHS book (the 2 Dec 2026 layout, distributor 14, with synthetic rates: real supplier prices stay
+// out of this repo): priced by line loss factor
 // (-> connection type and band) and SSC (-> rate structure), with Troo's uplift on top of base rates.
 test('Corona: LLF and SSC pick the right rows; uplift added on top', () => {
   const { priceMeter } = require('../functions-src/lib/matrix');
@@ -141,9 +142,9 @@ test('Corona: LLF and SSC pick the right rows; uplift added on top', () => {
   assert.deepEqual(r.missing, []);
   assert.ok(r.options.every((o) => /Two Rate$/.test(o.product)), 'SSC 0188 is two rate');
   const o12 = r.options.find((o) => o.term === 12);
-  assert.equal(o12.rates.day, 31.1019);   // 29.6019 base + 1.5p uplift
-  assert.equal(o12.rates.night, 25.8083);
-  assert.equal(o12.annual, Math.round((30000 * 0.75 * 31.1019 / 100 + 30000 * 0.25 * 25.8083 / 100 + 74.17 * 3.65) * 100) / 100);
+  assert.equal(o12.rates.day, 23.5);   // 22p base + 1.5p uplift
+  assert.equal(o12.rates.night, 16.5);
+  assert.equal(o12.annual, Math.round((30000 * 0.75 * 23.5 / 100 + 30000 * 0.25 * 16.5 / 100 + 50 * 3.65) * 100) / 100);
   // no SSC: falls back to the meter type
   const single = priceMeter({ ...base, ssc: null, rateType: 'single' }, [book], opts);
   assert.ok(single.options.every((o) => /Unrestricted$/.test(o.product)));
