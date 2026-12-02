@@ -36,6 +36,12 @@ Private HubSpot app for Troo's sales teams.
 
 To check a file without HubSpot: `python hubdb/load_price_books.py --local FILE.xlsx`
 
+**Corona Energy (MHHS):** drop Corona's file as sent (`CE_PPB_..._Flat_File_MHHS_<date>.xlsb`, or the `..._Interface_MHHS_...xlsb`
+workbook, which also refreshes Corona's lookups). Prices are base rates; Troo's uplift is added, capped by the stipulations.
+Corona prices by connection type and network charging band (distributor + line loss factor: last 3 digits of the MPAN top
+line, or Meter `mp_llf`) and by rate structure from the SSC (Meter `mp_ssc`, else the meter type). Lookups are kept in
+`hubdb/corona_lookups.json`. End of Curve products are left out until their end date is known.
+
 ## Monthly stipulation update
 
 1. Edit the rows in HubDB (Content > HubDB) and publish. No code release needed.
