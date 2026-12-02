@@ -148,9 +148,13 @@ test('Corona: LLF and SSC pick the right rows; uplift added on top', () => {
   // no SSC: falls back to the meter type
   const single = priceMeter({ ...base, ssc: null, rateType: 'single' }, [book], opts);
   assert.ok(single.options.every((o) => /Unrestricted$/.test(o.product)));
-  // what's missing is said plainly
-  assert.match(priceMeter({ ...base, llf: null }, [book], opts).missing[0].reason, /line loss factor/);
-  assert.match(priceMeter({ ...base, llf: '999' }, [book], opts).missing[0].reason, /isn't in Corona's lookup/);
+  // no (or an unknown) line loss factor: priced as whole current on the meter's band, as Utility Click does, and said so
+  const noLlf = priceMeter({ ...base, llf: null }, [book], opts);
+  assert.deepEqual(noLlf.missing, []);
+  assert.ok(noLlf.options.length && noLlf.options.every((o) => /whole current band 1/.test(o.assumed)));
+  assert.match(priceMeter({ ...base, llf: '999' }, [book], opts).options[0].assumed, /isn't in Corona's lookup/);
+  assert.equal(priceMeter({ ...base, llf: null, band: '3' }, [book], opts).options.length, 0, 'sample has band 1 rows only');
+  assert.equal(r.options[0].assumed, null);
   // LLF 011 is domestic aggregated (DAD): none of the sample's whole-current rows fit
   assert.equal(priceMeter({ ...base, llf: '011' }, [book], opts).options.length, 0);
 });
