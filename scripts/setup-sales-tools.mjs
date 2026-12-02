@@ -91,6 +91,8 @@ const PRICING_METER_PROPS = [
   { g: 'mp', name: 'mp_band', label: 'Network charging band', type: 'enumeration', fieldType: 'select', options: opts(['1', '2', '3', '4']), description: 'Electricity network charging band.' },
   { g: 'mp', name: 'mp_hh_voltage', label: 'HH voltage type', type: 'enumeration', fieldType: 'select', options: opts(['Low voltage', 'LV substation', 'LV network non-CT', 'High voltage']), description: 'Half-hourly connection voltage.' },
   { g: 'mp', name: 'mp_metering', label: 'Metering (whole current / CT)', type: 'enumeration', fieldType: 'select', options: opts(['Whole current', 'CT']), description: 'Half-hourly metering type.' },
+  { g: 'mp', name: 'mp_llf', label: 'Line loss factor (LLF)', type: 'string', fieldType: 'text', description: 'MPAN top line, last 3 digits. Corona prices by distributor + LLF.' },
+  { g: 'mp', name: 'mp_ssc', label: 'Standard settlement configuration (SSC)', type: 'string', fieldType: 'text', description: '4-digit SSC. Corona works out the rate structure from it.' },
   { g: 'mp', name: 'kva', label: 'kVA', type: 'number', fieldType: 'number', description: 'Agreed supply capacity (half-hourly).' },
   { g: 'mp', name: 'top_line_meter_number', label: 'Top Line Meter Number', type: 'string', fieldType: 'text', description: 'MPAN top line: profile class, meter time switch code, line loss factor.' },
   { g: 'mp', name: 'latest_end_date', label: 'Latest End Date', type: 'date', fieldType: 'date', description: 'Latest contract end date, including extensions.' },
