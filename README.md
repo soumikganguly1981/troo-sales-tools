@@ -30,9 +30,17 @@ Private HubSpot app for Troo's sales teams.
 
 ### Loading a supplier's price book
 
-1. Drop the file (standard UD template, named like `UD_Soar_YU_ELE_ACQ_241126.xlsx`) into `Price books/Incoming` in the file manager.
+1. Drop the file into `Price books/Incoming` in the file manager: the standard UD template (named like
+   `UD_Soar_YU_ELE_ACQ_241126.xlsx`), or Corona's MHHS file as sent (`CE_PPB_..._Flat_File_MHHS_<date>.xlsb`, or the
+   `..._Interface_MHHS_...xlsb` workbook, which also refreshes Corona's lookups).
 2. Within 15 minutes it moves to `Processed` and its books show as live. A file that fails the checks moves to `Failed`; the reason is in the Action's log.
-3. A new supplier code needs one line in `SUPPLIER_CODES` in the loader.
+3. A new UD supplier code goes in that supplier's `pricebook_codes` in the supplier list (HubDB `supplier_code_map`).
+4. Sandbox: run the *Load matrix price books* Action by hand with target `sandbox` (uses `HUBSPOT_SETUP_TOKEN`, which needs Files + HubDB).
+
+Corona prices are base rates (Troo's uplift is added, capped by the stipulations). They are priced by connection type and network
+charging band, looked up from distributor + line loss factor (MPAN top line, last 3 digits, or Meter `mp_llf`), and by rate
+structure from the SSC (Meter `mp_ssc`; the meter type is used when there's no SSC). The lookups are kept in
+`hubdb/corona_lookups.json` (from Corona's Interface workbook). End of Curve products are left out until their end date is known.
 
 To check a file without HubSpot: `python hubdb/load_price_books.py --local FILE.xlsx`
 
