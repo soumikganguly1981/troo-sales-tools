@@ -103,6 +103,20 @@ var require_matrix = __commonJS({
       }
       return `No price for this meter's ${top[0]}`;
     }
+    function meterForBook(m, book) {
+      const meta = book.meta || {};
+      if (meta.match !== "corona") return { meter: m };
+      if (!m.llf) return { reason: "Needs the line loss factor (MPAN top line, last 3 digits) to price Corona" };
+      const code = meta.conn_map && meta.conn_map[`${m.region}_${String(m.llf).padStart(3, "0")}`];
+      if (!code) return { reason: `Line loss factor ${m.llf} isn't in Corona's lookup for distributor ${m.region}` };
+      const adj = { ...m, voltage: (meta.conn_names || {})[code.slice(0, 2)] || code.slice(0, 2), band: code.slice(2) };
+      if (m.fuel !== "HH") {
+        const fromSsc = m.ssc && meta.ssc_map ? meta.ssc_map[String(m.ssc).padStart(4, "0")] : null;
+        if (fromSsc) adj.rateType = fromSsc;
+        else if (!m.ssc && !m.rateTypeKnown) return { reason: "Needs the SSC (or the meter type) to price Corona" };
+      }
+      return { meter: adj };
+    }
     function priceRow(row, m, comm, scComm, today) {
       const use = splitUsage(m.aq, m.rateType, m.dayShare);
       const rate = (base) => base == null ? null : r4(Number(base) + comm);
@@ -164,11 +178,18 @@ var require_matrix = __commonJS({
         const near = {};
         const starts = { min: null, max: null };
         let found = 0;
+        let blocked = null;
         for (const b of sBooks) {
+          const fit = meterForBook(m, b);
+          if (fit.reason) {
+            blocked = fit.reason;
+            continue;
+          }
+          const bm = fit.meter;
           for (const row of rowsOf(b)) {
             if (row.start_from && (!starts.min || row.start_from < starts.min)) starts.min = row.start_from;
             if (row.start_to && (!starts.max || row.start_to > starts.max)) starts.max = row.start_to;
-            const all = mismatches(row, m);
+            const all = mismatches(row, bm);
             if (all.length) {
               reasons[all[0]] = (reasons[all[0]] || 0) + 1;
               if (all.length === 1) near[all[0]] = (near[all[0]] || 0) + 1;
@@ -178,7 +199,7 @@ var require_matrix = __commonJS({
               reasons.term = (reasons.term || 0) + 1;
               continue;
             }
-            const o = priceRow({ ...row, supplier, quote_by: row.quote_by || b.meta.quote_by }, m, comm, scComm, today);
+            const o = priceRow({ ...row, supplier, quote_by: row.quote_by || b.meta.quote_by }, bm, comm, scComm, today);
             if (o) {
               found++;
               options.push(o);
@@ -186,7 +207,7 @@ var require_matrix = __commonJS({
           }
         }
         if (!found) {
-          missing.push({ supplier, reason: noPriceReason(near, reasons, starts, m) });
+          missing.push({ supplier, reason: blocked && !Object.keys(reasons).length ? blocked : noPriceReason(near, reasons, starts, m) });
         }
       }
       options.sort((a, b) => a.annual - b.annual || b.term - a.term);
@@ -209,6 +230,7 @@ var require_matrix = __commonJS({
       const region = fuel === "G" ? (p.mp_gas_ldz || "").toUpperCase() || null : bottom.length >= 2 ? bottom.slice(0, 2) : null;
       const profile = fuel === "E" && top.length >= 2 ? top.slice(0, 2) : null;
       const rateType = fuel === "HH" ? "hh" : fuel === "G" ? "single" : RATE_TYPES[p.meter_type] || "single";
+      const llf = fuel === "G" ? null : String(p.mp_llf || "").replace(/\D/g, "") || (top.length === 8 ? top.slice(5, 8) : null);
       const aq = Number(p.aq) || Number(p.consumption__kwh_) || 0;
       const led = p.latest_end_date ? String(p.latest_end_date).slice(0, 10) : null;
       const start = led ? addDay2(led) : fallbackStart || null;
@@ -228,6 +250,9 @@ var require_matrix = __commonJS({
         profile,
         rateType,
         band: p.mp_band || null,
+        llf,
+        ssc: p.mp_ssc ? String(p.mp_ssc).replace(/\D/g, "") || null : null,
+        rateTypeKnown: fuel !== "E" || !!p.meter_type,
         aq,
         dayShare: p.mp_day_share_pct == null || p.mp_day_share_pct === "" ? null : Number(p.mp_day_share_pct),
         kva: p.kva ? Number(p.kva) : null,
@@ -251,7 +276,7 @@ var require_matrix = __commonJS({
       d.setUTCDate(d.getUTCDate() + 1);
       return d.toISOString().slice(0, 10);
     };
-    module2.exports = { priceMeter, priceRow, groupOptions, splitUsage, meterFromProps: meterFromProps2, mismatch, rowsOf, RATE_TYPES, DEFAULT_DAY_SHARE };
+    module2.exports = { meterForBook, priceMeter, priceRow, groupOptions, splitUsage, meterFromProps: meterFromProps2, mismatch, rowsOf, RATE_TYPES, DEFAULT_DAY_SHARE };
   }
 });
 
@@ -411,7 +436,9 @@ var PROPS = [
   "mp_hh_voltage",
   "mp_metering",
   "mp_gas_ldz",
-  "mp_gas_exit_zone"
+  "mp_gas_exit_zone",
+  "mp_llf",
+  "mp_ssc"
 ];
 var addDay = (iso) => {
   const d = /* @__PURE__ */ new Date(`${iso}T00:00:00Z`);
