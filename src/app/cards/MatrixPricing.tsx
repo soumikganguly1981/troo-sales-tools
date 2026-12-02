@@ -23,7 +23,7 @@ type Option = {
   supplier: string; products: string[]; term: number; endDate: string | null; green: boolean;
   rates: { unit: number | null; day: number | null; night: number | null; ew: number | null };
   sc: number; kvaCharge: number | null; capacityMissingKva: boolean; annual: number; commission: number; totalComms: number;
-  quoteBy: string | null; expired: boolean; splitAssumed: boolean;
+  quoteBy: string | null; expired: boolean; splitAssumed: boolean; assumed?: string | null;
 };
 type MeterResult = { meterId: string; errors: string[]; options: Option[]; truncated?: boolean; missing: { supplier: string; reason: string }[] };
 type PriceResponse = { today: string; results: MeterResult[]; error?: string };
@@ -425,6 +425,7 @@ export const MatrixPricing = ({ dealId, userName, shortlistVersion = 0, onShortl
             </>
           )}
           {res.options.some((o) => o.splitAssumed) && <Text variant="microcopy">Day/night split assumed 75/25. Set Day Usage under More meter details to change it.</Text>}
+          {[...new Set(res.options.map((o) => o.assumed).filter(Boolean))].map((a) => <Text key={String(a)} variant="microcopy">{a}.</Text>)}
         </>
       )}
     </Flex>
