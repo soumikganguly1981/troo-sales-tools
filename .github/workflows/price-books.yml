@@ -10,6 +10,11 @@ on:
       dry_run:
         description: "Dry run: check files without publishing (true/false)"
         default: "true"
+      target:
+        description: "Account: live (scheduled runs always use live) or sandbox (149841037)"
+        default: "live"
+        type: choice
+        options: [live, sandbox]
 
 concurrency:
   group: price-books
@@ -19,7 +24,8 @@ jobs:
   load:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: HUBSPOT_PERSONAL_ACCESS_KEY   # same key the deploy uses
+    # live: the deploy key. sandbox: the sandbox environment, using its private-app token (needs Files + HubDB)
+    environment: ${{ github.event.inputs.target == 'sandbox' && 'HUBSPOT_SANDBOX' || 'HUBSPOT_PERSONAL_ACCESS_KEY' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,5 +37,5 @@ jobs:
         env:
           HUBSPOT_PERSONAL_ACCESS_KEY: ${{ secrets.HUBSPOT_PERSONAL_ACCESS_KEY }}
           HUBSPOT_ACCOUNT_ID: ${{ vars.HUBSPOT_ACCOUNT_ID }}
-          HUBSPOT_PRICEBOOK_TOKEN: ${{ secrets.HUBSPOT_PRICEBOOK_TOKEN }}
+          HUBSPOT_PRICEBOOK_TOKEN: ${{ github.event.inputs.target == 'sandbox' && secrets.HUBSPOT_SETUP_TOKEN || secrets.HUBSPOT_PRICEBOOK_TOKEN }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
