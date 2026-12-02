@@ -13,7 +13,7 @@ import type { CrmContext } from '@hubspot/ui-extensions';
 type Fuel = 'Elec' | 'Gas';
 type Rates = { day?: number | null; night?: number | null; unit?: number | null; standing_charge?: number | null; rates_from?: string | null };
 type Meter = {
-  number: string; fuel: Fuel | null; valid: boolean; problem?: string | null; profile?: string; topLine?: string;
+  number: string; fuel: Fuel | null; valid: boolean; problem?: string | null; profile?: string; topLine?: string; llf?: string | null; ssc?: string | null;
   ced: string | null; cedDayMissing?: boolean; cedText?: string | null; address?: string | null; postcode?: string | null;
   annualKwh?: number | null; rates?: Rates | null; source: string; billSupplier?: string | null; billSupplierMatch?: string | null;
   toCheck?: string[]; included?: boolean; supplier?: string | null; overrideReason?: string;
@@ -190,9 +190,9 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
     setStep(2); setBusy('Checking each meter'); setProgress(0);
     try {
       type Found = { number: string; existing: { id: string; supplier: string | null; ced: string | null; postcode: string | null;
-          profile: string | null; meterType: string | null; annualKwh: number | null; ldz: string | null; kva: number | null; voltage: string | null; otherCompanies?: string[]; onThisDeal?: boolean; sameNumber?: number } | null;
+          profile: string | null; meterType: string | null; annualKwh: number | null; ldz: string | null; kva: number | null; voltage: string | null; llf?: string | null; ssc?: string | null; otherCompanies?: string[]; onThisDeal?: boolean; sameNumber?: number } | null;
         registry: { status: string; source?: string; supplierName?: string | null; registryName?: string | null; supplierCode?: string; supplierSince?: string; address?: string;
-          postcode?: string; postcodeCheck?: string; companyCheck?: string; nameCheck?: string; eacDate?: string | null; knownPostcodes?: string[]; annualKwh?: number; profile?: string | null; ldz?: string | null; uprn?: string | null; meterSerial?: string | null; message?: string } };
+          postcode?: string; postcodeCheck?: string; companyCheck?: string; nameCheck?: string; eacDate?: string | null; knownPostcodes?: string[]; annualKwh?: number; profile?: string | null; llf?: string | null; ssc?: string | null; ldz?: string | null; uprn?: string | null; meterSerial?: string | null; message?: string } };
       const todo = ms.filter((m) => m.valid).map((m) => ({ number: m.number, fuel: m.fuel, postcode: m.postcode || null }));
       const found: Found[] = [];
       for (let k = 0; k < todo.length; k += 25) { // 25 per call keeps each call well under HubSpot's 15 s limit
@@ -232,6 +232,8 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
             uprn: reg.uprn || null, meterSerial: reg.meterSerial || null, nameCheck: reg.nameCheck || null,
             registryKwh: reg.annualKwh ?? null, registryProfile: reg.profile || null, registryLdz: reg.ldz || null, registryEacDate: reg.eacDate || null });
           if (reg.ldz && !m.ldz) out.ldz = reg.ldz;
+          if (reg.llf && !m.llf) out.llf = reg.llf;
+          if (reg.ssc && !m.ssc) out.ssc = reg.ssc;
           if (reg.profile && !m.profile && !m.profileClass) out.profileClass = reg.profile;
           if (reg.supplierCode && !reg.supplierName) out.registryNote = `Registry code ${reg.supplierCode}${reg.registryName ? ` (${reg.registryName})` : ''} isn't in Troo's supplier list yet`;
           if (reg.postcodeCheck === 'mismatch') { out.address = out.billAddress || reg.address; out.postcode = out.billPostcode || reg.postcode; }
@@ -245,6 +247,8 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
           if (!out.meterType && !out.rates && ex.meterType) out.meterType = ex.meterType;
           if (!out.annualKwh && ex.annualKwh) out.annualKwh = ex.annualKwh;
           if (!out.ldz && ex.ldz) out.ldz = ex.ldz;
+          if (!out.llf && ex.llf) out.llf = ex.llf;
+          if (!out.ssc && ex.ssc) out.ssc = ex.ssc;
           if (!out.kva && ex.kva) out.kva = ex.kva;
           if (!out.voltage && ex.voltage) out.voltage = ex.voltage;
           if (!out.ced && ex.ced) out.ced = String(ex.ced).slice(0, 10);
@@ -287,7 +291,7 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
     const core = digits.length === 21 ? digits.slice(8) : digits;
     if (meters.some((m) => m.number === core)) { setManualError(`${core} is already in the list`); return; }
     setManualError('');
-    setMeters((ms) => mergeMeters([...ms, { number: digits.length === 21 ? digits.slice(8) : digits, topLine: digits.length === 21 ? digits.slice(0, 8) : undefined,
+    setMeters((ms) => mergeMeters([...ms, { number: digits.length === 21 ? digits.slice(8) : digits, topLine: digits.length === 21 ? digits.slice(0, 8) : undefined, llf: digits.length === 21 ? digits.slice(5, 8) : undefined,
       profile: digits.length === 21 ? digits.slice(0, 2) : undefined, fuel: manual.fuel as Fuel, valid: true, ced: manual.ced, source: 'Manual' }]));
     setManual({ number: '', fuel: manual.fuel, ced: null });
   };
@@ -518,6 +522,12 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
                     {profileOf(m) === '00' ? <NumberInput name={`kva${i}`} label="Capacity (kVA)" min={0} value={m.kva ?? undefined} onChange={(v: number) => update(i, { kva: v })} /> : null}
                     {profileOf(m) === '00' ? <Select name={`hv${i}`} label="HH voltage" value={m.voltage || ''} options={VOLTAGES} onChange={(v) => update(i, { voltage: String(v) })} /> : null}
                     <Text variant="microcopy">Leave blank if you don't know yet: the deal can't go to RFQ until it's filled in.</Text>
+                  </Flex>
+                ) : null}
+                {m.fuel !== 'Gas' ? (
+                  <Flex direction="row" gap="sm">
+                    <Input name={`llf${i}`} label="Line loss factor (LLF)" description="Last 3 digits of the MPAN top line. Corona prices by it" value={m.llf || ''} onChange={(v) => update(i, { llf: v.replace(/\D/g, '').slice(0, 3) || null })} />
+                    {profileOf(m) !== '00' ? <Input name={`ssc${i}`} label="SSC" description="4 digits. Corona works out the rate structure from it" value={m.ssc || ''} onChange={(v) => update(i, { ssc: v.replace(/\D/g, '').slice(0, 4) || null })} /> : null}
                   </Flex>
                 ) : null}
               </Flex>
