@@ -128,3 +128,29 @@ test('no-price reason names the real blocker: a start date past the book window'
   assert.equal(r.options.length, 0);
   assert.match(r.missing[0].reason, /after the latest start this book quotes \(30\/11\/2027\)/);
 });
+
+// Corona Energy MHHS book (the 2 Dec 2026 layout, distributor 14, with synthetic rates: real supplier prices stay
+// out of this repo): priced by line loss factor
+// (-> connection type and band) and SSC (-> rate structure), with Troo's uplift on top of base rates.
+test('Corona: LLF and SSC pick the right rows; uplift added on top', () => {
+  const { priceMeter } = require('../functions-src/lib/matrix');
+  const book = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'fixtures/corona_14_sample.json'), 'utf8'));
+  const base = { id: '1', fuel: 'E', region: '14', profile: '03', rateType: 'single', band: null, aq: 30000, dayShare: null, kva: null,
+    start: '2027-01-15', current: null, llf: '107', ssc: '0188', rateTypeKnown: true };
+  const opts = { terms: [12, 24], caps: { 'Corona Energy': { comms: 1.5, fail: [] } }, today: '2026-12-02' };
+  const r = priceMeter(base, [book], opts);
+  assert.deepEqual(r.missing, []);
+  assert.ok(r.options.every((o) => /Two Rate$/.test(o.product)), 'SSC 0188 is two rate');
+  const o12 = r.options.find((o) => o.term === 12);
+  assert.equal(o12.rates.day, 23.5);   // 22p base + 1.5p uplift
+  assert.equal(o12.rates.night, 16.5);
+  assert.equal(o12.annual, Math.round((30000 * 0.75 * 23.5 / 100 + 30000 * 0.25 * 16.5 / 100 + 50 * 3.65) * 100) / 100);
+  // no SSC: falls back to the meter type
+  const single = priceMeter({ ...base, ssc: null, rateType: 'single' }, [book], opts);
+  assert.ok(single.options.every((o) => /Unrestricted$/.test(o.product)));
+  // what's missing is said plainly
+  assert.match(priceMeter({ ...base, llf: null }, [book], opts).missing[0].reason, /line loss factor/);
+  assert.match(priceMeter({ ...base, llf: '999' }, [book], opts).missing[0].reason, /isn't in Corona's lookup/);
+  // LLF 011 is domestic aggregated (DAD): none of the sample's whole-current rows fit
+  assert.equal(priceMeter({ ...base, llf: '011' }, [book], opts).options.length, 0);
+});
