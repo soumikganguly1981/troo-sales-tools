@@ -103,17 +103,22 @@ var require_matrix = __commonJS({
       }
       return `No price for this meter's ${top[0]}`;
     }
+    var CORONA_HH_VOLTAGE = { "Low voltage": "Low voltage", "LV network non-CT": "Low voltage", "LV substation": "LV substation", "High voltage": "High voltage" };
     function meterForBook(m, book) {
       const meta = book.meta || {};
       if (meta.match !== "corona") return { meter: m };
-      if (!m.llf) return { reason: "Needs the line loss factor (MPAN top line, last 3 digits) to price Corona" };
-      const code = meta.conn_map && meta.conn_map[`${m.region}_${String(m.llf).padStart(3, "0")}`];
-      if (!code) return { reason: `Line loss factor ${m.llf} isn't in Corona's lookup for distributor ${m.region}` };
-      const adj = { ...m, voltage: (meta.conn_names || {})[code.slice(0, 2)] || code.slice(0, 2), band: code.slice(2) };
+      const code = m.llf && meta.conn_map ? meta.conn_map[`${m.region}_${String(m.llf).padStart(3, "0")}`] : null;
+      let adj;
+      if (code) {
+        adj = { ...m, voltage: (meta.conn_names || {})[code.slice(0, 2)] || code.slice(0, 2), band: code.slice(2) };
+      } else {
+        const voltage = m.fuel === "HH" ? CORONA_HH_VOLTAGE[m.voltage] || "Low voltage" : "Whole current";
+        const band = String(m.band || "1");
+        adj = { ...m, voltage, band, assumed: `Corona: ${m.llf ? `line loss factor ${m.llf} isn't in Corona's lookup` : "no line loss factor"}, priced as ${voltage.toLowerCase()} band ${band}. Enter the line loss factor for an exact price` };
+      }
       if (m.fuel !== "HH") {
         const fromSsc = m.ssc && meta.ssc_map ? meta.ssc_map[String(m.ssc).padStart(4, "0")] : null;
         if (fromSsc) adj.rateType = fromSsc;
-        else if (!m.ssc && !m.rateTypeKnown) return { reason: "Needs the SSC (or the meter type) to price Corona" };
       }
       return { meter: adj };
     }
@@ -150,7 +155,8 @@ var require_matrix = __commonJS({
         totalComms: r2(totalComms),
         quoteBy: row.quote_by || null,
         expired: !!(row.quote_by && today && row.quote_by < today),
-        splitAssumed: use.assumed
+        splitAssumed: use.assumed,
+        assumed: m.assumed || null
       };
     }
     function priceMeter(m, books, opts = {}) {
