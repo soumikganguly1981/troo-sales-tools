@@ -12,6 +12,7 @@ type Fuel = 'E' | 'G' | 'HH';
 type Meter = {
   id: string; meterNumber: string; fuel: Fuel; region: string | null; profile: string | null; rateType: string;
   band: string | null; aq: number; dayShare: number | null; kva: number | null; voltage: string | null; exitZone: string | null;
+  llf?: string | null; ssc?: string | null;
   start: string | null; current: string | null; notes: string[];
 };
 type Book = { fuel: string; supplier: string; quoteBy: string | null };
@@ -30,7 +31,7 @@ type Form = {
   meterId: string; site: string; meterNumber: string; fuel: Fuel; region: string; aq: number | null; company: string;
   start: string | null; commission: number | null; useSc: boolean; scCommission: number | null;
   profile: string; rateType: string; band: string; dayShare: number | null; kva: number | null; voltage: string;
-  exitZone: string; current: string | null; dd: string; amr: string;
+  exitZone: string; current: string | null; dd: string; amr: string; llf: string; ssc: string;
 };
 
 const UTILITIES = [
@@ -71,15 +72,15 @@ const formFrom = (m: Meter | null, company: string): Form => ({
   start: m?.start || null, commission: null, useSc: false, scCommission: null,
   profile: m?.profile || '', rateType: m?.rateType && m.rateType !== 'hh' ? m.rateType : 'single', band: m?.band || '1',
   dayShare: m?.dayShare ?? null, kva: m?.kva ?? null, voltage: m?.voltage || '', exitZone: m?.exitZone || '',
-  current: m?.current || null, dd: 'any', amr: 'any',
+  current: m?.current || null, dd: 'any', amr: 'any', llf: m?.llf || '', ssc: m?.ssc || '',
 });
 
 // A full MPAN (top line + core, 21 digits) gives the profile class and region; the 13-digit core gives the region.
 const fromMpan = (num: string) => {
   const d = num.replace(/\D/g, '');
-  if (d.length === 21) return { profile: d.slice(0, 2), region: d.slice(8, 10) };
-  if (d.length === 13) return { profile: null, region: d.slice(0, 2) };
-  return { profile: null, region: null };
+  if (d.length === 21) return { profile: d.slice(0, 2), region: d.slice(8, 10), llf: d.slice(5, 8) };
+  if (d.length === 13) return { profile: null, region: d.slice(0, 2), llf: null };
+  return { profile: null, region: null, llf: null };
 };
 
 // Utility Click style row: label on the left, field on the right.
@@ -158,7 +159,7 @@ export const MatrixPricing = ({ dealId, userName, shortlistVersion = 0, onShortl
   };
   const setMeterNumber = (v: string) => {
     const got = fromMpan(v);
-    set({ meterNumber: v, ...(got.region && form.fuel !== 'G' ? { region: got.region } : {}), ...(got.profile ? { profile: got.profile } : {}) });
+    set({ meterNumber: v, ...(got.region && form.fuel !== 'G' ? { region: got.region } : {}), ...(got.profile ? { profile: got.profile } : {}), ...(got.llf ? { llf: got.llf } : {}) });
   };
   const cancel = () => { setForm(formFrom(chosen, companyFrom(ctx?.dealName || ''))); setDurations([12, 24, 36]); setRes(null); setErr(null); setSaveMsg(null); };
 
@@ -172,6 +173,7 @@ export const MatrixPricing = ({ dealId, userName, shortlistVersion = 0, onShortl
         band: form.fuel === 'G' ? null : form.band, aq: form.aq || 0, dayShare: form.dayShare,
         kva: form.fuel === 'HH' ? form.kva : null, voltage: form.fuel === 'HH' ? form.voltage || null : null,
         exitZone: form.fuel === 'G' ? form.exitZone || null : null, start: form.start, current: form.current, notes: [],
+        llf: form.fuel === 'G' ? null : form.llf.replace(/\D/g, '') || null, ssc: form.fuel === 'E' ? form.ssc.replace(/\D/g, '') || null : null, rateTypeKnown: true,
       };
       const all = (v: number | null) => (v == null ? {} : Object.fromEntries(suppliers.map((s) => [s, v])));
       const r = unwrap<PriceResponse>(await hubspot.serverless('matrix_price', {
@@ -302,6 +304,12 @@ export const MatrixPricing = ({ dealId, userName, shortlistVersion = 0, onShortl
                       <Row label="Capacity (kVA)"><NumberInput name="kva" label="" min={0} value={form.kva ?? undefined} onChange={(v: number) => set({ kva: v })} /></Row>
                       <Row label="Day Usage"><WithUnit unit="%"><NumberInput name="dayShareHh" label="" min={0} max={100} placeholder="75" value={form.dayShare ?? undefined} onChange={(v: number) => set({ dayShare: v })} /></WithUnit></Row>
                     </>
+                  )}
+                  {form.fuel !== 'G' && (
+                    <Row label="Line Loss Factor"><Input name="llf" label="" placeholder="3 digits (MPAN top line)" value={form.llf} onChange={(v) => set({ llf: v.replace(/\D/g, '').slice(0, 3) })} /></Row>
+                  )}
+                  {form.fuel === 'E' && (
+                    <Row label="SSC"><Input name="ssc" label="" placeholder="4 digits" value={form.ssc} onChange={(v) => set({ ssc: v.replace(/\D/g, '').slice(0, 4) })} /></Row>
                   )}
                   {form.fuel !== 'G' && (
                     <Row label="Network Charging Band"><Select name="band" label="" options={BANDS} value={form.band} onChange={(v) => set({ band: String(v) })} /></Row>
