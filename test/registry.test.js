@@ -43,7 +43,7 @@ test('Electralink: NHH pair in headers, fields mapped', async () => {
   assert.equal(calls[0].opts.headers['api-key'], 'k');
   assert.equal(calls[0].opts.headers['api-password'], 'p');
   assert.deepEqual(r, { status: 'ok', source: 'Electralink', supplierCode: 'KENS', supplierSince: '2026-02-20', address: 'UNIT 4, MILL LANE, ILKESTON',
-    postcode: 'DE7 5FW', annualKwh: 37918.4, eacDate: '2025-11-01', profile: null });
+    postcode: 'DE7 5FW', annualKwh: 37918.4, eacDate: '2025-11-01', profile: null, llf: null, ssc: null });
 });
 
 test('Electralink: profile class when returned', async () => {
