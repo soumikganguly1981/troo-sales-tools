@@ -83,7 +83,8 @@ def detect(name):
         return "edf_kraken"
     if re.match(r"^BGL", n, re.I) and n.lower().endswith(".xlsb"):
         return "bgl_tool"
-    if re.search(r"flat[_ -]?file", n, re.I) and re.search(r"\.(xlsb|xlsx|csv)$", n, re.I):
+    if (re.search(r"flat[_ -]?file", n, re.I) and re.search(r"\.(xlsb|xlsx|csv)$", n, re.I)
+            and not re.search(r"MHHS|_PPB_", n, re.I)):  # Corona's electricity MHHS book has its own reader
         return "industry_flat"
     return None
 
