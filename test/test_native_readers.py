@@ -50,3 +50,22 @@ def test_eco_files_dont_replace_standard():
     import load_price_books as L
     assert L.file_variant("YU_20261124_POW_ACQ_R_ECO.csv (123)") == "ECO"
     assert L.file_variant("YU_20261124_POW_ACQ_R.csv (124)") == ""
+
+
+def test_industry_flat_detect_and_dates():
+    import load_price_books as L
+    assert nr.detect("CE_GPB_Pre-Pay_Flat_File_01-12-2026.xlsb") == "industry_flat"
+    assert L.file_date("CE_GPB_Pre-Pay_Flat_File_01-12-2026.xlsb").isoformat() == "2026-12-01"
+
+
+CORONA = os.environ.get("CORONA_SAMPLE", "")
+
+
+@pytest.mark.skipif(not os.path.exists(CORONA), reason="no Corona sample")
+def test_corona_flat_file():
+    df = nr.read(CORONA)
+    assert nr.problems(df) == []
+    assert df.attrs["skipped"] == 19000  # EOC rows
+    assert set(df["product"]) == {"Standard (pass-through)", "Fully Fixed"}
+    assert df["sc_p_day"].min() == 67.0  # GBP 0.67/day -> 67p/day
+    assert (df["start_from"].min(), df["start_to"].max()) == ("2026-12-15", "2028-06-30")
