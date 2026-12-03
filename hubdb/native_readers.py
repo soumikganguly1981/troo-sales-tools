@@ -11,6 +11,9 @@ Formats covered (Nov 2026 samples):
   flatfile_gas  20261124_GAS_<ACQ|REN>_P_UR.csv      (supplier set by the caller: not in the file)
   edf_kraken    rate_card_<ddmmyy>_EDFKraken.csv
   bgl_tool      BGL VB Elec & Gas Quote Tool ... .xlsb (sheets "Prices" and "Prices Elec")
+  industry_flat ..._Flat_File_<dd-mm-yyyy>.xlsb/.xlsx/.csv  industry flat-file template (SUPPLIERTARIFFCODE,
+                TARIFFID, DNO_EXITZONE, FIRST_SSD/LAST_SSD, Rate1_A_PER_kWh, DYLY_STDG_CHRG ...), e.g. Corona Energy.
+                The supplier is read from the SUPPLIER column. Gas only for now.
 """
 import os
 import re
@@ -80,6 +83,8 @@ def detect(name):
         return "edf_kraken"
     if re.match(r"^BGL", n, re.I) and n.lower().endswith(".xlsb"):
         return "bgl_tool"
+    if re.search(r"flat[_ -]?file", n, re.I) and re.search(r"\.(xlsb|xlsx|csv)$", n, re.I):
+        return "industry_flat"
     return None
 
 
@@ -207,6 +212,56 @@ def read_bgl_tool(path):
     return _finish(pd.concat(out, ignore_index=True), path)
 
 
+# ---------------------------------------------------------------- industry flat-file template (e.g. Corona Energy)
+# Standing charge (DYLY_STDG_CHRG) unit by supplier. Corona sends GBP per day; anyone not listed is taken as p/day.
+FLAT_SC_GBP_PER_DAY = {"Corona Energy"}
+FLAT_PRODUCTS = {"F": "Standard (pass-through)", "FF": "Fully Fixed"}
+
+
+def read_industry_flat(path):
+    """One row per price line. Terms 'EOC' (end of curve) have no fixed length or end date in the file, so they are
+    left out; the caller is told how many rows were skipped (attribute .skipped on the frame)."""
+    if path.lower().endswith(".csv"):
+        df = pd.read_csv(path, dtype=str)
+    elif path.lower().endswith(".xlsb"):
+        from pyxlsb import open_workbook
+        with open_workbook(path) as wb:
+            first = wb.sheets[0]
+        df = _xlsb_sheet(path, first)
+    else:
+        df = pd.read_excel(path)
+    df.columns = [str(c).strip() for c in df.columns]
+    need = {"SUPPLIER", "FIXEDRATEPERIOD", "MIN_CONSUMPTION", "MAX_CONSUMPTION", "DNO_EXITZONE", "FIRST_SSD", "LAST_SSD",
+            "Rate1_A_PER_kWh", "DYLY_STDG_CHRG", "PRODUCTTYPE"}
+    missing = need - set(df.columns)
+    if missing:
+        raise ValueError(f"Missing columns for the industry flat file: {', '.join(sorted(missing))}")
+    df = df[df["SUPPLIERTARIFFCODE"].notna()] if "SUPPLIERTARIFFCODE" in df else df
+    gas = df["DNO_EXITZONE"].astype(str).str.match(r"^[A-Z]{2}\d?$") | df.get("PROFILECLASS", pd.Series("", index=df.index)).astype(str).str.lower().eq("gas")
+    if not gas.all():
+        raise ValueError("Electricity rows in an industry flat file aren't supported yet - send a sample to be set up")
+    term = pd.to_numeric(df["FIXEDRATEPERIOD"], errors="coerce")
+    eoc = term.isna()
+    df, term = df[~eoc], term[~eoc]
+    supplier = df["SUPPLIER"].astype(str).str.strip()
+    sc = pd.to_numeric(df["DYLY_STDG_CHRG"], errors="coerce") * np.where(supplier.isin(FLAT_SC_GBP_PER_DAY), 100, 1)
+    renewal = df.get("RENEWABLE_ACQUISITION", pd.Series(None, index=df.index)).astype(str).str.upper().str.startswith("REN")
+    xd = lambda col: pd.to_numeric(df[col]).map(_excel_date)
+    zone = df["DNO_EXITZONE"].astype(str).str.strip().str.upper()
+    out = pd.DataFrame({
+        "supplier": supplier, "fuel": "G", "contract_type": np.where(renewal, "REN", "ACQ"),
+        "region": zone.str.extract(r"^([A-Z]+)", expand=False), "exit_zone": zone,
+        "product": df["PRODUCTTYPE"].map(FLAT_PRODUCTS).fillna(df["PRODUCTTYPE"]), "rate_type": "single",
+        "aq_min": df["MIN_CONSUMPTION"], "aq_max": df["MAX_CONSUMPTION"], "term": term,
+        "start_from": xd("FIRST_SSD"), "start_to": xd("LAST_SSD"),
+        "unit": df["Rate1_A_PER_kWh"], "sc_p_day": sc,
+        "green": df.get("Renewable Energy", pd.Series("No", index=df.index)).astype(str).str.lower().eq("yes"),
+    })
+    out = _finish(out, path)
+    out.attrs["skipped"] = int(eoc.sum())
+    return out
+
+
 def read(path, supplier=None, sc_unit="p_day", today=None):
     kind = detect(path)
     if kind == "flatfile_pow":
@@ -221,6 +276,8 @@ def read(path, supplier=None, sc_unit="p_day", today=None):
         return read_edf_kraken(path, today)
     if kind == "bgl_tool":
         return read_bgl_tool(path)
+    if kind == "industry_flat":
+        return read_industry_flat(path)
     raise ValueError(f"No native reader for {os.path.basename(path)}")
 
 

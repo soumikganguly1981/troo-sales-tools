@@ -20,7 +20,8 @@ Supplier native formats (native_readers.py) are also accepted, as the supplier s
       so put its code from SUPPLIER_CODES in front of the name, e.g. YU_20261124_POW_ACQ_R.csv
   rate_card_<ddmmyy>_EDFKraken.csv                                 EDF rate card (power and gas, ACQ and REN)
   BGL ... .xlsb                                                    BG Lite quote tool (sheets Prices, Prices Elec)
-  CE_PPB_..._MHHS_<yyyymmdd>.xlsb                                  Corona Energy MHHS flat file or Interface workbook
+  ..._Flat_File_<dd-mm-yyyy>.xlsb / .xlsx / .csv                    industry flat-file template (e.g. Corona Energy gas);
+      the supplier comes from the file's SUPPLIER column. "EOC" (end of curve) terms are left out for now.
   One native file can hold several fuels and contract types; each becomes its own set of books.
   These files carry no quote-by date: books are quotable for NATIVE_QUOTE_DAYS (default 7) after the file date.
 
@@ -61,144 +62,7 @@ COLS = ["product", "rate_type", "profile", "band", "voltage", "exit_zone", "aq_m
 
 RATE_STRUCTURES = {"standard": "single", "daynight": "daynight", "eveningandweekend": "ew", "eveningweekendandnight": "ewn"}
 VOLTAGES = {"hvhh": "High voltage", "lvhh": "Low voltage", "lvsubhh": "LV substation", "lvnetworknoncthh": "LV network non-CT"}
-SANE = {"rate": (1.0, 150.0), "sc": (0.0, 200000.0), "kva": (0.0, 1000.0)}  # p/kWh, p/day (HV sites run to ~141,000), p/kVA/month
-
-# ---------------------------------------------------------------- Corona Energy MHHS price book
-# Corona's own format (CE_PPB_..._Flat_File_MHHS_<date>.xlsb, or the NewPricebook sheet of its Interface
-# workbook). Priced by connection type + network charging band (from distributor + line loss factor) and
-# rate structure (from the meter's SSC), not by profile class. Prices are base: Troo's uplift goes on top.
-CORONA_ZONES = {"_A": "10", "_B": "11", "_C": "12", "_D": "13", "_E": "14", "_F": "15", "_G": "16",
-                "_P": "17", "_N": "18", "_J": "19", "_H": "20", "_K": "21", "_L": "22", "_M": "23"}
-CORONA_CONN = {"WC": "Whole current", "DA": "Domestic aggregated", "LV": "Low voltage", "LS": "LV substation", "HV": "High voltage"}
-CORONA_HH_CONN = {"LV", "LS", "HV"}                         # site-specific (half-hourly) connections
-CORONA_RATES = {"STD": "single", "DN": "daynight", "EWE": "ew", "EWN": "ewn", "OP": "offpeak"}
-CORONA_LOOKUP_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corona_lookups.json")
-
-
-def is_corona(df):
-    return {"tariff code", "supply zone", "rate 1 pkwh"} <= set(df.columns)
-
-
-def corona_lookups(data=None):
-    """Connection type (distributor_LLF -> e.g. 'WC1') and rate structure (SSC -> 'DN') tables from Corona's
-    Interface workbook when it is the file being loaded, else the copy saved in the repo."""
-    if data is not None:
-        try:
-            ct = pd.read_excel(io.BytesIO(data), sheet_name="Connection Type Lookup", engine="pyxlsb", dtype=str)
-            rs = pd.read_excel(io.BytesIO(data), sheet_name="Rate Structure Lookup", engine="pyxlsb")
-            conn = {str(r["UID"]).strip(): str(r["CONNECTION_TYPE_2 & TCR_BAND"]).strip() for _, r in ct.iterrows()
-                    if isinstance(r.get("UID"), str) and isinstance(r.get("CONNECTION_TYPE_2 & TCR_BAND"), str)}
-            ssc = {str(int(r["STANDARD_SETTLEMENT_CONFIG"])).zfill(4): str(r["Tariff Type"]).strip("_ ").upper()
-                   for _, r in rs.iterrows() if pd.notna(r.get("STANDARD_SETTLEMENT_CONFIG")) and isinstance(r.get("Tariff Type"), str)}
-            if conn and ssc:
-                return {"conn": conn, "ssc": ssc, "source": "Interface workbook"}
-        except Exception:
-            pass
-    with open(CORONA_LOOKUP_CSV) as fh:
-        d = json.load(fh)
-    d["source"] = "saved copy (hubdb/corona_lookups.json)"
-    return d
-
-
-def xl_date(v):
-    if v is None or (isinstance(v, float) and pd.isna(v)) or v == "":
-        return None
-    if isinstance(v, (int, float)):
-        return (dt.date(1899, 12, 30) + dt.timedelta(days=int(v))).isoformat()
-    return iso(v)
-
-
-def transform_corona(df, lookups):
-    """Corona frame -> list of parts (fuel, rows, meta_extra), plus quote window, version and notes."""
-    rows = {"E": [], "HH": []}
-    skipped = {"End of Curve (no contract length)": 0, "rate structure not used for half-hourly": 0}
-    for r in df.to_dict("records"):
-        code = str(r.get("tariff code") or "")
-        parts = code.split("_")
-        if len(parts) < 4 or not r.get("supply zone"):
-            continue
-        conn, band, rs = parts[1], parts[2], (parts[3] or "").upper()
-        if str(r.get("tariff length months")).strip().upper() == "E":
-            skipped["End of Curve (no contract length)"] += 1
-            continue
-        fuel = "HH" if conn in CORONA_HH_CONN else "E"
-        rate_type = CORONA_RATES.get(rs)
-        if rate_type is None:
-            raise ValueError(f"Unknown Corona rate structure '{rs}' in tariff {code}")
-        r1, r2, r3 = num(r.get("rate 1 pkwh")), num(r.get("rate 2 pkwh")), num(r.get("rate 3 pkwh"))
-        nz = lambda v: v if v else None
-        out = {c: None for c in COLS}
-        name = str(r.get("tariff name") or "")
-        out.update({
-            "product": re.sub(r"^\d+ - Months - ", "", name).strip() or code,
-            "band": band, "voltage": CORONA_CONN.get(conn, conn),
-            "aq_min": num(r.get("minimum consumption kwh")), "aq_max": num(r.get("maximum consumption kwh")),
-            "term": int(float(r.get("tariff length months"))),
-            "start_from": xl_date(r.get("first supply start date")), "start_to": xl_date(r.get("last supply start date")),
-            "green": str(r.get("green tariff") or "").strip().upper() == "Y",
-            "dd": str(r.get("payment") or "").strip().upper() == "DD",
-            "sc_p_day": num(r.get("daily charge pence/day") if "daily charge pence/day" in r else r.get("daily charge pday")),
-        })
-        kva = num(r.get("availibility standing charge (£/kva/month)"))
-        out["kva_p_kva_month"] = round(kva * 100, 4) if kva else None   # Corona gives £/kVA/month; books hold pence
-        if fuel == "HH":
-            if rate_type not in ("single", "daynight"):
-                skipped["rate structure not used for half-hourly"] += 1
-                continue
-            out.update({"rate_type": "hh", "unit": r1 if rate_type == "single" else None,
-                        "day": r1 if rate_type == "daynight" else None, "night": nz(r2) if rate_type == "daynight" else None})
-        elif rate_type == "single" or rate_type == "offpeak":
-            out.update({"rate_type": rate_type, "unit": r1})
-        elif rate_type == "daynight":
-            out.update({"rate_type": rate_type, "day": r1, "night": nz(r2)})
-        elif rate_type == "ew":
-            out.update({"rate_type": rate_type, "day": r1, "ew": nz(r2)})
-        else:  # ewn: Corona's rate 2 is the night rate (cheapest), rate 3 evening/weekend
-            out.update({"rate_type": rate_type, "day": r1, "night": nz(r2), "ew": nz(r3)})
-        out["region"] = CORONA_ZONES.get(str(r["supply zone"]).strip().upper())
-        if not out["region"]:
-            raise ValueError(f"Unknown Corona supply zone '{r['supply zone']}'")
-        rows[fuel].append(out)
-    ssc = {k: CORONA_RATES.get(v) for k, v in lookups["ssc"].items() if CORONA_RATES.get(v)}
-    parts = []
-    for fuel, rs in rows.items():
-        if rs:
-            parts.append((fuel, rs, {"match": "corona", "conn_map": lookups["conn"], "ssc_map": ssc,
-                                     "conn_names": CORONA_CONN, "lookup_source": lookups["source"]}))
-    on_sale = [xl_date(v) for v in df.get("on sale from", pd.Series(dtype=object)).dropna()]
-    off_sale = [xl_date(v) for v in df.get("on sale to", pd.Series(dtype=object)).dropna()]
-    created = [xl_date(v) for v in df.get("date created", pd.Series(dtype=object)).dropna()]
-    notes = [f"{n} {why} rows left out" for why, n in skipped.items() if n]
-    notes.append(f"lookups from the {lookups['source']}")
-    return parts, (max(off_sale) if off_sale else None), (min(on_sale) if on_sale else None), (max(created) if created else None), notes
-
-
-def corona_supplier(df):
-    names = {str(v).strip() for v in df["supplier"].dropna()}
-    if len(names) != 1:
-        raise ValueError(f"Corona file has {len(names) or 'no'} supplier names: {', '.join(sorted(names))}")
-    return names.pop()
-
-
-def corona_frame(data):
-    """Corona's flat file, or the NewPricebook sheet of its Interface workbook, as a frame with lower-case headings."""
-    sheets = pd.ExcelFile(io.BytesIO(data), engine="pyxlsb").sheet_names
-    sheet = "NewPricebook" if "NewPricebook" in sheets else sheets[0]
-    df = pd.read_excel(io.BytesIO(data), sheet_name=sheet, engine="pyxlsb")
-    df = df.loc[:, [not str(c).startswith("Unnamed") for c in df.columns]]
-    df.columns = [str(c).strip().lower() for c in df.columns]
-    df = df.rename(columns={"tariff code (brown)": "tariff code", "tariff name (brown)": "tariff name", "daily charge pday": "daily charge pence/day"})
-    return df.dropna(how="all")
-
-
-def corona_loads(df, data, today):
-    supplier = corona_supplier(df)
-    parts, quote_by, valid_from, version, notes = transform_corona(df, corona_lookups(data))
-    loads = []
-    for fuel, rows, extra in parts:
-        errors, n = check(rows, quote_by, today)
-        loads.append((supplier, "ANY", fuel, rows, quote_by, valid_from, version, errors, n + notes, extra))
-    return loads
+SANE = {"rate": (1.0, 150.0), "sc": (0.0, 20000.0), "kva": (0.0, 100.0)}  # p/kWh, p/day, p/kVA/month
 
 
 # ---------------------------------------------------------------- reading a UD template file
@@ -338,7 +202,7 @@ def check(rows, quote_by, today):
     return errors, notes
 
 
-def books_from(supplier, ctype, fuel, rows, quote_by, valid_from, version, source, extra=None):
+def books_from(supplier, ctype, fuel, rows, quote_by, valid_from, version, source):
     by_region = {}
     for r in rows:
         by_region.setdefault(r["region"], []).append(r)
@@ -347,10 +211,6 @@ def books_from(supplier, ctype, fuel, rows, quote_by, valid_from, version, sourc
         cols = [c for c in COLS if any(x[c] is not None for x in rs)]
         meta = {"supplier": supplier, "contract_type": ctype, "fuel": fuel, "region": region, "quote_by": quote_by,
                 "valid_from": valid_from, "version": version, "source": source, "rows": len(rs)}
-        if extra:
-            meta.update(extra)
-            if "conn_map" in extra:   # only this distributor's line loss factors
-                meta["conn_map"] = {k: v for k, v in extra["conn_map"].items() if k.split("_")[0] == region}
         books.append({"meta": meta, "cols": cols, "rows": [[x[c] for c in cols] for x in rs]})
     return books
 
@@ -511,7 +371,10 @@ def file_date(name):
     if m:
         return dt.datetime.strptime(m.group(1), "%Y%m%d").date()
     m = re.search(r"_(\d{6})_", n)
-    return dt.datetime.strptime(m.group(1), "%d%m%y").date() if m else None
+    if m:
+        return dt.datetime.strptime(m.group(1), "%d%m%y").date()
+    m = re.search(r"(\d{2})-(\d{2})-(20\d{2})", n)  # ..._01-12-2026.xlsb
+    return dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1))) if m else None
 
 
 def native_supplier(name):
@@ -541,6 +404,10 @@ def native_loads(name, data, today):
             fh.write(data)
         df = native_readers.read(path, supplier=supplier, today=dt.date.fromisoformat(today))
     problems = native_readers.problems(df)
+    unknown = sorted(set(df["supplier"].dropna()) - set(SUPPLIER_CODES.values()))
+    if unknown:
+        problems.append(f"Supplier name(s) not in SUPPLIER_CODES: {', '.join(unknown)}")
+    skipped = df.attrs.get("skipped", 0)
     fdate = file_date(name)
     version = fdate.isoformat() if fdate else None
     quote_by = ((fdate or dt.date.fromisoformat(today)) + dt.timedelta(days=NATIVE_QUOTE_DAYS)).isoformat()
@@ -558,6 +425,8 @@ def native_loads(name, data, today):
         unpriced = sum(1 for r in rows if r["rate_type"] in ("night_only", "ew_winter", "daynight_winter"))
         if unpriced:
             notes.append(f"{unpriced} rows on meter types the card can't price yet (night only / winter evening)")
+        if skipped:
+            notes.append(f"{skipped} end-of-curve (EOC) rows in the file left out")
         loads.append((sup, ctype, fuel, rows, quote_by, version, version, errors, notes))
     return loads
 
@@ -572,11 +441,6 @@ def process(name, data, today):
     """Returns a list of loads: (supplier, ctype, fuel, rows, quote_by, valid_from, version, errors, notes)."""
     if native_readers.detect(name):
         return native_loads(name, data, today)
-    if name.lower().endswith(".xlsb"):   # Corona Energy MHHS flat file or Interface workbook
-        df = corona_frame(data)
-        if not is_corona(df):
-            raise ValueError(f"{os.path.basename(name)}: not a price file the loader knows (UD template, Corona MHHS, BG Lite tool)")
-        return corona_loads(df, data, today)
     supplier, ctype = parse_name(name)
     fuel, rows, quote_by, valid_from, version = transform(read_frame(name, data))
     errors, notes = check(rows, quote_by, today)
@@ -594,9 +458,9 @@ def run_local(paths):
                 if l[7]:
                     print(f"{os.path.basename(p)}: {l[0]} {l[2]} {l[1]} ERRORS: {'; '.join(l[7])}")
             continue
-        for supplier, ctype, fuel, rows, quote_by, valid_from, version, errors, notes, *more in loads:
+        for supplier, ctype, fuel, rows, quote_by, valid_from, version, errors, notes in loads:
             print(f"{os.path.basename(p)}: {supplier} {fuel} {ctype}, quote by {quote_by}, {'; '.join(notes)}")
-            for b in books_from(supplier, ctype, fuel, rows, quote_by, valid_from, version, os.path.basename(p), more[0] if more else None):
+            for b in books_from(supplier, ctype, fuel, rows, quote_by, valid_from, version, os.path.basename(p)):
                 path = os.path.join("out", book_file_name(b))
                 with open(path, "w") as fh:
                     json.dump(b, fh, separators=(",", ":"))
@@ -633,8 +497,8 @@ def run_hubspot():
             if not DRY_RUN:
                 move(f, ids["failed"])
             continue
-        for supplier, ctype, fuel, rows, quote_by, valid_from, version, errors, notes, *more in loads:
-            books = books_from(supplier, ctype, fuel, rows, quote_by, valid_from, version, name, more[0] if more else None)
+        for supplier, ctype, fuel, rows, quote_by, valid_from, version, errors, notes in loads:
+            books = books_from(supplier, ctype, fuel, rows, quote_by, valid_from, version, name)
             print(f"  {label}: {supplier} {fuel} {ctype}, quote by {quote_by}, {len(books)} region book(s), {'; '.join(notes)}")
             if DRY_RUN:
                 continue
