@@ -11,6 +11,7 @@ Formats covered (Nov 2026 samples):
   flatfile_gas  20261124_GAS_<ACQ|REN>_P_UR.csv      (supplier set by the caller: not in the file)
   edf_kraken    rate_card_<ddmmyy>_EDFKraken.csv
   bgl_tool      BGL VB Elec & Gas Quote Tool ... .xlsb (sheets "Prices" and "Prices Elec")
+  bgl_flat      FED_Elec_VB_Flatfile_... / FED_Gas_VB_Flatfile_... .xlsx  BG Lite flat files, one per fuel
   industry_flat ..._Flat_File_<dd-mm-yyyy>.xlsb/.xlsx/.csv  industry flat-file template (SUPPLIERTARIFFCODE,
                 TARIFFID, DNO_EXITZONE, FIRST_SSD/LAST_SSD, Rate1_A_PER_kWh, DYLY_STDG_CHRG ...), e.g. Corona Energy.
                 The supplier is read from the SUPPLIER column. Gas only for now.
@@ -83,6 +84,8 @@ def detect(name):
         return "edf_kraken"
     if re.match(r"^BGL", n, re.I) and n.lower().endswith(".xlsb"):
         return "bgl_tool"
+    if re.match(r"^(FED|BGL)_(Elec|Gas)_.*flatfile", n, re.I) and re.search(r"\.(xlsx|csv)$", n, re.I):
+        return "bgl_flat"
     if (re.search(r"flat[_ -]?file", n, re.I) and re.search(r"\.(xlsb|xlsx|csv)$", n, re.I)
             and not re.search(r"MHHS|_PPB_", n, re.I)):  # Corona's electricity MHHS book has its own reader
         return "industry_flat"
@@ -183,34 +186,67 @@ BGL_ELEC_LINE = {"UNIT CHARGE": "unit", "DAY UNIT CHARGE": "day", "NIGHT UNIT CH
                  "EVENING & WEEKEND UNIT CHARGE": "ew", "WEEKDAY DAY UNIT CHARGE": "weekday", "Standing Charge": "sc_p_day"}
 
 
-def read_bgl_tool(path):
-    out = []
-    g = _xlsb_sheet(path, "Prices")
-    g = g[g["Price Line Description"].notna()]
+def _bgl_gas(g, product="BG Lite VB"):
+    g = g[g["Price Line Description"].notna() & g["Sales Type"].isin(["Acquisition", "Renewal"])]
     keys = ["Window Open", "Window Close", "Exit Zone", "LDZ / PES Region", "Sales Type", "Contract Duration", "Consumption Range"]
+    if "Product Name" in g:
+        keys.append("Product Name")
     gp = g.pivot_table(index=keys, columns="Price Line Description", values="Unit Charge", aggfunc="first").reset_index()
-    out.append(pd.DataFrame({
+    return pd.DataFrame({
         "supplier": "BG Lite", "fuel": "G", "contract_type": gp["Sales Type"].str[:3].str.upper(),
-        "region": gp["LDZ / PES Region"], "exit_zone": gp["Exit Zone"], "product": "BG Lite VB", "rate_type": "single",
+        "region": gp["LDZ / PES Region"], "exit_zone": gp["Exit Zone"],
+        "product": gp["Product Name"] if "Product Name" in gp else product, "rate_type": "single",
         "aq_min": _bands(gp["Consumption Range"].tolist()), "aq_max": gp["Consumption Range"], "term": gp["Contract Duration"],
-        "start_from": gp["Window Open"].map(_excel_date), "start_to": gp["Window Close"].map(_excel_date),
+        "start_from": gp["Window Open"].map(_any_date), "start_to": gp["Window Close"].map(_any_date),
         "unit": gp.get("Gas Unit Charge"), "sc_p_day": gp.get("Standing Charge"), "green": False,
-    }))
-    e = _xlsb_sheet(path, "Prices Elec")
-    e = e[e["Price Line Description"].notna()]
+    })
+
+
+def _bgl_elec(e, product="BG Lite VB"):
+    e = e[e["Price Line Description"].notna() & e["Sales Type"].isin(["Acquisition", "Renewal"])]
     keys = ["Window Open", "Window Close", "Region (PES)", "Profile Class", "Meter Type", "Sales Type", "Contract Duration",
             "Consumption Range", "DUoS Band"]
+    if "Product Name" in e:
+        keys.append("Product Name")
     ep = e.pivot_table(index=keys, columns="Price Line Description", values="Unit Charge", aggfunc="first").reset_index()
     ep = ep.rename(columns=BGL_ELEC_LINE)
-    out.append(pd.DataFrame({
+    return pd.DataFrame({
         "supplier": "BG Lite", "fuel": "E", "contract_type": ep["Sales Type"].str[:3].str.upper(),
-        "region": ep["Region (PES)"].astype(int), "product": "BG Lite VB",
+        "region": ep["Region (PES)"].astype(int), "product": ep["Product Name"] if "Product Name" in ep else product,
         "profile": ep["Profile Class"].astype(int).astype(str).str.zfill(2), "band": ep["DUoS Band"].str.extract(r"(\d)\s*$", expand=False),
         "aq_min": _bands(ep["Consumption Range"].tolist()), "aq_max": ep["Consumption Range"], "term": ep["Contract Duration"],
-        "start_from": ep["Window Open"].map(_excel_date), "start_to": ep["Window Close"].map(_excel_date),
+        "start_from": ep["Window Open"].map(_any_date), "start_to": ep["Window Close"].map(_any_date),
         **{c: ep.get(c) for c in ["unit", "day", "night", "ew", "weekday", "sc_p_day"]}, "green": False,
-    }))
+    })
+
+
+def _any_date(v):
+    """Excel serial number (from .xlsb) or a real date (from .xlsx)."""
+    if isinstance(v, (int, float, np.integer, np.floating)):
+        return _excel_date(v)
+    return pd.Timestamp(v).strftime("%Y-%m-%d")
+
+
+def read_bgl_tool(path):
+    out = [_bgl_gas(_xlsb_sheet(path, "Prices")), _bgl_elec(_xlsb_sheet(path, "Prices Elec"))]
     return _finish(pd.concat(out, ignore_index=True), path)
+
+
+def read_bgl_flat(path):
+    """BG Lite flat file (FED_Elec_VB_Flatfile_... / FED_Gas_VB_Flatfile_...): same layout as the quote tool's
+    price sheets, one file per fuel. Only Acquisition and Renewal rows are priced; BrUPG / BrDUPG (upgrade)
+    sales types are left out (their prices are the Renewal prices)."""
+    df = pd.read_excel(path) if not path.lower().endswith(".csv") else pd.read_csv(path)
+    df.columns = [str(c).strip() for c in df.columns]
+    if "Exit Zone" in df.columns:
+        out = _bgl_gas(df)
+    elif "Region (PES)" in df.columns:
+        out = _bgl_elec(df)
+    else:
+        raise ValueError("Not a BG Lite flat file: no 'Exit Zone' or 'Region (PES)' column")
+    if out.empty:
+        raise ValueError("No Acquisition or Renewal prices in this file (upgrade-only files aren't loaded)")
+    return _finish(out, path)
 
 
 # ---------------------------------------------------------------- industry flat-file template (e.g. Corona Energy)
@@ -277,6 +313,8 @@ def read(path, supplier=None, sc_unit="p_day", today=None):
         return read_edf_kraken(path, today)
     if kind == "bgl_tool":
         return read_bgl_tool(path)
+    if kind == "bgl_flat":
+        return read_bgl_flat(path)
     if kind == "industry_flat":
         return read_industry_flat(path)
     raise ValueError(f"No native reader for {os.path.basename(path)}")

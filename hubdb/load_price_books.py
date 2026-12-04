@@ -20,6 +20,7 @@ Supplier native formats (native_readers.py) are also accepted, as the supplier s
       so put its code from SUPPLIER_CODES in front of the name, e.g. YU_20261124_POW_ACQ_R.csv
   rate_card_<ddmmyy>_EDFKraken.csv                                 EDF rate card (power and gas, ACQ and REN)
   BGL ... .xlsb                                                    BG Lite quote tool (sheets Prices, Prices Elec)
+  FED_<Elec|Gas>_VB_Flatfile_... .xlsx                             BG Lite flat files (VB = acquisition + renewal)
   CE_PPB_..._MHHS_<yyyymmdd>.xlsb                                  Corona Energy MHHS flat file or Interface workbook
   ..._Flat_File_<dd-mm-yyyy>.xlsb / .xlsx / .csv                    industry flat-file template (e.g. Corona Energy gas);
       the supplier comes from the file's SUPPLIER column. "EOC" (end of curve) terms are left out for now.
