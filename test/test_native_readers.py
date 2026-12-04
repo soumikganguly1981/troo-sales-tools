@@ -69,3 +69,24 @@ def test_corona_flat_file():
     assert set(df["product"]) == {"Standard (pass-through)", "Fully Fixed"}
     assert df["sc_p_day"].min() == 67.0  # GBP 0.67/day -> 67p/day
     assert (df["start_from"].min(), df["start_to"].max()) == ("2026-12-15", "2028-06-30")
+
+
+def test_bgl_flat_detect():
+    assert nr.detect("FED_Elec_VB_Flatfile_-_Nov_2026_-_VB_V218VB.xlsx") == "bgl_flat"
+    assert nr.detect("FED_Gas_VB_Flatfile_-_Nov_2026_-_VB_V218VB.xlsx") == "bgl_flat"
+
+
+BGL_FLAT = os.environ.get("BGL_FLAT_SAMPLES", "")
+
+
+@pytest.mark.skipif(not os.path.isdir(BGL_FLAT), reason="no BG Lite flat-file samples")
+def test_bgl_flat_files():
+    for path in sorted(glob.glob(os.path.join(BGL_FLAT, "FED_*_VB_*.xlsx"))):
+        df = nr.read(path)
+        assert nr.problems(df) == []
+        assert set(df["contract_type"]) == {"ACQ", "REN"}
+        assert set(df["supplier"]) == {"BG Lite"}
+    up = sorted(glob.glob(os.path.join(BGL_FLAT, "FED_Gas_BrUPG_*.xlsx")))
+    if up:  # upgrade-only files have no ACQ/REN rows and are refused
+        with pytest.raises(ValueError, match="upgrade"):
+            nr.read(up[0])
