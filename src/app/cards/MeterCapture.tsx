@@ -237,6 +237,7 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
           if (reg.profile && !m.profile && !m.profileClass) out.profileClass = reg.profile;
           if (reg.supplierCode && !reg.supplierName) out.registryNote = `Registry code ${reg.supplierCode}${reg.registryName ? ` (${reg.registryName})` : ''} isn't in Troo's supplier list yet`;
           if (reg.postcodeCheck === 'mismatch') { out.address = out.billAddress || reg.address; out.postcode = out.billPostcode || reg.postcode; }
+          if (reg.registryNumber) { out.number = reg.registryNumber; out.registryNote = `Xoserve holds this MPRN as ${reg.registryNumber}, without the leading zeros, so it will be saved that way`; }
         } else if (reg.status === 'not_found') out.registryNote = `${m.fuel === 'Gas' ? 'Xoserve' : 'Electralink'} has no record of this meter number`;
         else if (reg.status === 'error') out.registryNote = `Registry lookup failed: ${reg.message}`;
         if (!out.supplier) out.supplier = out.registrySupplier || m.billSupplierMatch || x.existing?.supplier || null;
