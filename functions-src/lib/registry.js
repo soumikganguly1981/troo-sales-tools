@@ -118,9 +118,15 @@ async function lookupElectricity(mpan) {
 
 // ---------- Xoserve ----------
 let token = null; // { value, expires } reused while the function instance is warm
+let pending = null; // one login shared by every gas meter looked up at the same time
 
 async function xoserveToken() {
   if (token && token.expires > Date.now() + 30000) return token.value;
+  if (!pending) pending = xoserveLogin().finally(() => { pending = null; });
+  return pending;
+}
+
+async function xoserveLogin() {
   const form = new URLSearchParams({ grant_type: 'client_credentials', client_id: env('XOSERVE_CLIENT_ID'),
     client_secret: env('XOSERVE_CLIENT_SECRET'), scope: env('XOSERVE_SCOPE') });
   const r = await request(env('XOSERVE_TOKEN_URL'), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form.toString() });
@@ -166,16 +172,25 @@ async function lookupGas(mprn) {
   if (!xoserveConnected()) return { status: 'not_connected' };
   const n = String(mprn || '').replace(/\D/g, '');
   if (n.length < 6 || n.length > 10) return { status: 'error', message: 'An MPRN has 6 to 10 digits' };
-  const call = async () => request(`${XO_SWITCH}?meterPointReferenceNumber=${n}`, {
-    headers: { Authorization: `Bearer ${await xoserveToken()}`, 'x-api-key': env('XOSERVE_API_KEY'), Accept: 'application/json' },
-  });
-  let r = await call();
-  if (r.status === 401) { token = null; r = await call(); } // token expired early: log in once more
-  if (r.status === 404 || r.status === 204) return { status: 'not_found' };
-  if (r.status !== 200) throw failure('Xoserve', r);
-  const rec = firstRecord(r.body);
-  if (!rec) return { status: 'not_found' };
-  return parseXoserve(rec);
+  // Bills and spreadsheets often pad an MPRN with leading zeros ("0052846210"), but Xoserve only knows
+  // it without them ("52846210"). Try the number as given, then without the zeros.
+  const bare = n.replace(/^0+/, '');
+  const tries = bare !== n && bare.length >= 6 ? [n, bare] : [n];
+  for (const q of tries) {
+    const call = async () => request(`${XO_SWITCH}?meterPointReferenceNumber=${q}`, {
+      headers: { Authorization: `Bearer ${await xoserveToken()}`, 'x-api-key': env('XOSERVE_API_KEY'), Accept: 'application/json' },
+    });
+    let r = await call();
+    if (r.status === 401) { token = null; r = await call(); } // token expired early: log in once more
+    if (r.status === 404 || r.status === 204) continue;
+    if (r.status !== 200) throw failure('Xoserve', r);
+    const rec = firstRecord(r.body);
+    if (!rec) continue;
+    const out = parseXoserve(rec);
+    if (q !== n) out.registryNumber = q; // the number Xoserve holds, so the meter can be saved without the zeros
+    return out;
+  }
+  return { status: 'not_found' };
 }
 
 async function lookup(meter) {
@@ -187,4 +202,4 @@ async function lookup(meter) {
 }
 
 module.exports = { lookup, lookupElectricity, lookupGas, electralinkConnected, xoserveConnected, parseElectralink, parseXoserve,
-  _resetToken: () => { token = null; } };
+  _resetToken: () => { token = null; pending = null; } };
