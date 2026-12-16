@@ -505,8 +505,15 @@ var require_registry = __commonJS({
       return parseElectralink(rec);
     }
     var token = null;
+    var pending = null;
     async function xoserveToken() {
       if (token && token.expires > Date.now() + 3e4) return token.value;
+      if (!pending) pending = xoserveLogin().finally(() => {
+        pending = null;
+      });
+      return pending;
+    }
+    async function xoserveLogin() {
       const form = new URLSearchParams({
         grant_type: "client_credentials",
         client_id: env("XOSERVE_CLIENT_ID"),
@@ -563,19 +570,26 @@ var require_registry = __commonJS({
       if (!xoserveConnected()) return { status: "not_connected" };
       const n = String(mprn || "").replace(/\D/g, "");
       if (n.length < 6 || n.length > 10) return { status: "error", message: "An MPRN has 6 to 10 digits" };
-      const call = async () => request(`${XO_SWITCH}?meterPointReferenceNumber=${n}`, {
-        headers: { Authorization: `Bearer ${await xoserveToken()}`, "x-api-key": env("XOSERVE_API_KEY"), Accept: "application/json" }
-      });
-      let r = await call();
-      if (r.status === 401) {
-        token = null;
-        r = await call();
+      const bare = n.replace(/^0+/, "");
+      const tries = bare !== n && bare.length >= 6 ? [n, bare] : [n];
+      for (const q of tries) {
+        const call = async () => request(`${XO_SWITCH}?meterPointReferenceNumber=${q}`, {
+          headers: { Authorization: `Bearer ${await xoserveToken()}`, "x-api-key": env("XOSERVE_API_KEY"), Accept: "application/json" }
+        });
+        let r = await call();
+        if (r.status === 401) {
+          token = null;
+          r = await call();
+        }
+        if (r.status === 404 || r.status === 204) continue;
+        if (r.status !== 200) throw failure("Xoserve", r);
+        const rec = firstRecord(r.body);
+        if (!rec) continue;
+        const out = parseXoserve(rec);
+        if (q !== n) out.registryNumber = q;
+        return out;
       }
-      if (r.status === 404 || r.status === 204) return { status: "not_found" };
-      if (r.status !== 200) throw failure("Xoserve", r);
-      const rec = firstRecord(r.body);
-      if (!rec) return { status: "not_found" };
-      return parseXoserve(rec);
+      return { status: "not_found" };
     }
     async function lookup2(meter) {
       try {
@@ -594,6 +608,7 @@ var require_registry = __commonJS({
       parseXoserve,
       _resetToken: () => {
         token = null;
+        pending = null;
       }
     };
   }
