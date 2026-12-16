@@ -11,7 +11,7 @@ global.fetch = async (url, opts = {}) => {
   const u = new URL(url);
   calls.push({ url: u, opts });
   const h = routes[`${opts.method || 'GET'} ${u.host}${u.pathname}`];
-  const [status, body] = h ? h(u, opts) : [500, { message: 'not mocked' }];
+  const [status, body] = h ? await h(u, opts) : [500, { message: "not mocked" }];
   return { status, text: async () => (body == null ? '' : JSON.stringify(body)) };
 };
 const reg = require('../functions-src/lib/registry');
@@ -98,6 +98,29 @@ test('Xoserve: expired token is refreshed once; login refusal is explained', asy
   const r = await reg.lookup({ fuel: 'Gas', number: '9217034001' });
   assert.equal(r.status, 'error');
   assert.match(r.message, /client ID, secret and scope/);
+});
+
+test('Xoserve: an MPRN padded with leading zeros is retried without them', async () => {
+  reg._resetToken(); calls.length = 0;
+  routes['POST login.example/token'] = () => [200, { access_token: 'T', expires_in: 3600 }];
+  routes['GET desapi-css-prod.xoserveapis.com/query/v1/switch'] = (u) => (u.searchParams.get('meterPointReferenceNumber') === '52846210' ? [200, XO] : [200, []]);
+  const r = await reg.lookup({ fuel: 'Gas', number: '0052846210' });
+  assert.equal(r.status, 'ok');
+  assert.equal(r.registryNumber, '52846210');
+  const asked = calls.filter((c) => c.url.pathname === '/query/v1/switch').map((c) => c.url.searchParams.get('meterPointReferenceNumber'));
+  assert.deepEqual(asked, ['0052846210', '52846210']);
+  routes['GET desapi-css-prod.xoserveapis.com/query/v1/switch'] = () => [404, {}];
+  assert.deepEqual(await reg.lookup({ fuel: 'Gas', number: '0052846210' }), { status: 'not_found' });
+});
+
+test('Xoserve: several gas meters at once share one login', async () => {
+  reg._resetToken();
+  let tokens = 0;
+  routes['POST login.example/token'] = async () => { tokens++; await new Promise((res) => setTimeout(res, 20)); return [200, { access_token: 'T', expires_in: 3600 }]; };
+  routes['GET desapi-css-prod.xoserveapis.com/query/v1/switch'] = () => [200, XO];
+  const rs = await Promise.all(['9217034001', '9403553406', '9217034002'].map((n) => reg.lookup({ fuel: 'Gas', number: n })));
+  assert.ok(rs.every((r) => r.status === 'ok'));
+  assert.equal(tokens, 1);
 });
 
 test('timeouts become an error, never a crash', async () => {
