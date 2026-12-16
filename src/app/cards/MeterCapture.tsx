@@ -191,7 +191,7 @@ export const MeterCapture = ({ context }: { context: CrmContext }) => {
     try {
       type Found = { number: string; existing: { id: string; supplier: string | null; ced: string | null; postcode: string | null;
           profile: string | null; meterType: string | null; annualKwh: number | null; ldz: string | null; kva: number | null; voltage: string | null; llf?: string | null; ssc?: string | null; otherCompanies?: string[]; onThisDeal?: boolean; sameNumber?: number } | null;
-        registry: { status: string; source?: string; supplierName?: string | null; registryName?: string | null; supplierCode?: string; supplierSince?: string; address?: string;
+        registry: { status: string; source?: string; supplierName?: string | null; registryName?: string | null; registryNumber?: string; supplierCode?: string; supplierSince?: string; address?: string;
           postcode?: string; postcodeCheck?: string; companyCheck?: string; nameCheck?: string; eacDate?: string | null; knownPostcodes?: string[]; annualKwh?: number; profile?: string | null; llf?: string | null; ssc?: string | null; ldz?: string | null; uprn?: string | null; meterSerial?: string | null; message?: string } };
       const todo = ms.filter((m) => m.valid).map((m) => ({ number: m.number, fuel: m.fuel, postcode: m.postcode || null }));
       const found: Found[] = [];
