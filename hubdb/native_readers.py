@@ -12,6 +12,7 @@ Formats covered (Nov 2026 samples):
   edf_kraken    rate_card_<ddmmyy>_EDFKraken.csv
   bgl_tool      BGL VB Elec & Gas Quote Tool ... .xlsb (sheets "Prices" and "Prices Elec")
   bgl_flat      FED_Elec_VB_Flatfile_... / FED_Gas_VB_Flatfile_... .xlsx  BG Lite flat files, one per fuel
+  utilita_europa Europa_Flat_File_V<nnn>.xlsx (or Commercial_Prices_Europa_X_V<nnn>.xlsx)  Utilita matrix
   industry_flat ..._Flat_File_<dd-mm-yyyy>.xlsb/.xlsx/.csv  industry flat-file template (SUPPLIERTARIFFCODE,
                 TARIFFID, DNO_EXITZONE, FIRST_SSD/LAST_SSD, Rate1_A_PER_kWh, DYLY_STDG_CHRG ...), e.g. Corona Energy.
                 The supplier is read from the SUPPLIER column. Gas only for now.
@@ -86,6 +87,8 @@ def detect(name):
         return "bgl_tool"
     if re.match(r"^(FED|BGL)_(Elec|Gas)_.*flatfile", n, re.I) and re.search(r"\.(xlsx|csv)$", n, re.I):
         return "bgl_flat"
+    if re.match(r"^(Europa|Commercial[_ ]Prices[_ ]Europa)", n, re.I) and re.search(r"\.(xlsx|csv)$", n, re.I):
+        return "utilita_europa"
     if (re.search(r"flat[_ -]?file", n, re.I) and re.search(r"\.(xlsb|xlsx|csv)$", n, re.I)
             and not re.search(r"MHHS|_PPB_", n, re.I)):  # Corona's electricity MHHS book has its own reader
         return "industry_flat"
@@ -299,6 +302,46 @@ def read_industry_flat(path):
     return out
 
 
+# ---------------------------------------------------------------- Utilita "Europa" matrix
+# One row per region, profile class, rate structure, term and broker uplift. Only UPLIFT 0 rows are loaded (base
+# prices): the pricing app adds Troo's commission. Utilita names each uplift level (Quebec = 0.1p ... Tango = 2.5p)
+# and the contract must carry that tariff name, e.g. "Europa V109 2026 Quebec Fixed 1 Year".
+# Electricity is matrix-priced up to an EAC of 50,000 kWh (Utilita, Dec 2026). Gas is priced by electricity region.
+UTILITA_EAC_CAP = 50000
+
+
+def read_utilita_europa(path):
+    if path.lower().endswith(".csv"):
+        df = pd.read_csv(path)
+    else:
+        sheets = pd.read_excel(path, sheet_name=None)
+        df = next((d for d in sheets.values() if "TARIFF_NAME" in [str(c).strip() for c in d.columns]), None)
+        if df is None:
+            raise ValueError("No sheet with a TARIFF_NAME column (Utilita Europa flat file)")
+    df.columns = [str(c).strip() for c in df.columns]
+    df = df[pd.to_numeric(df["UPLIFT"], errors="coerce").fillna(0) == 0]
+    num = lambda c: pd.to_numeric(df[c].replace("", np.nan), errors="coerce")
+    gas = df["FUEL"].astype(str).str.lower().eq("gas")
+    unit, night, ew = num("UNIT RATE"), num("NIGHT RATE"), num("EVENING/WEEKEND RATE")
+    multi = night.notna() | ew.notna()
+    prof = pd.to_numeric(df["PROFILE CLASS"], errors="coerce")
+    term = pd.to_numeric(df["TARIFF_NAME"].astype(str).str.extract(r"Fixed (\d+) Year", expand=False), errors="coerce") * 12
+    dno = pd.to_numeric(df["DNO AREA"]).astype(int).astype(str)
+    out = pd.DataFrame({
+        "supplier": "Utilita Energy", "fuel": np.where(gas, "G", "E"), "contract_type": "ANY",
+        "region": np.where(gas, dno.map(DNO_TO_LDZ), dno),
+        "product": df["TARIFF_NAME"].astype(str).str.strip(), "rate_type": "single",
+        # Day/Evening & Weekend is sold to profile classes 3 and 4 (the flat file lists it under 4 only)
+        "profile": np.where(gas | (ew.notna() & night.isna()), None, prof.astype("Int64").astype(str).str.zfill(2)),
+        "aq_min": 0, "aq_max": np.where(gas, np.nan, UTILITA_EAC_CAP), "term": term,
+        "unit": np.where(multi, np.nan, unit), "day": np.where(multi, unit, np.nan), "night": night, "ew": ew,
+        "sc_p_day": num("STANDING CHARGE"), "green": False,
+    })
+    out = _finish(out, path)
+    out.attrs["quote_days"] = 30  # Utilita's matrix stays on sale until the next version replaces it
+    return out
+
+
 def read(path, supplier=None, sc_unit="p_day", today=None):
     kind = detect(path)
     if kind == "flatfile_pow":
@@ -317,6 +360,8 @@ def read(path, supplier=None, sc_unit="p_day", today=None):
         return read_bgl_flat(path)
     if kind == "industry_flat":
         return read_industry_flat(path)
+    if kind == "utilita_europa":
+        return read_utilita_europa(path)
     raise ValueError(f"No native reader for {os.path.basename(path)}")
 
 
@@ -336,7 +381,8 @@ def problems(df):
         p.append(f"unexpected terms: {sorted(df['term'].dropna().unique().tolist())}")
     if df["contract_type"].isna().any():
         p.append("rows without ACQ/REN")
-    if df["start_from"].isna().any() or (df["start_to"] < df["start_from"]).any():
+    # no start window at all is fine (any start date); half a window, or one that ends before it starts, isn't
+    if (df["start_from"].isna() != df["start_to"].isna()).any() or (df["start_to"] < df["start_from"]).any():
         p.append("bad contract start windows")
     if df["region"].isna().any():
         p.append(f"{df['region'].isna().sum()} rows without a region")

@@ -21,6 +21,7 @@ Supplier native formats (native_readers.py) are also accepted, as the supplier s
   rate_card_<ddmmyy>_EDFKraken.csv                                 EDF rate card (power and gas, ACQ and REN)
   BGL ... .xlsb                                                    BG Lite quote tool (sheets Prices, Prices Elec)
   FED_<Elec|Gas>_VB_Flatfile_... .xlsx                             BG Lite flat files (VB = acquisition + renewal)
+  Europa_Flat_File_V<nnn>.xlsx                                     Utilita matrix (base prices; quotable 30 days)
   CE_PPB_..._MHHS_<yyyymmdd>.xlsb                                  Corona Energy MHHS flat file or Interface workbook
   ..._Flat_File_<dd-mm-yyyy>.xlsb / .xlsx / .csv                    industry flat-file template (e.g. Corona Energy gas);
       the supplier comes from the file's SUPPLIER column. "EOC" (end of curve) terms are left out for now.
@@ -54,7 +55,7 @@ SUPPLIER_CODES = {
     "YU": "Yu Energy", "BG": "British Gas", "BGL": "BG Lite", "CORONA": "Corona Energy", "COR": "Corona Energy",
     "EDF": "EDF Energy", "TOTAL": "TotalEnergies", "TGP": "TotalEnergies", "VALDA": "Valda Energy",
     "SMARTEST": "Smartest Energy Business", "SEB": "Smartest Energy Business", "CROWN": "Crown Gas & Power",
-    "DRAX": "Drax", "ENGIE": "Engie", "NPOWER": "Npower", "SHELL": "Shell Energy", "SEFE": "SEFE Energy",
+    "DRAX": "Drax", "ENGIE": "Engie", "UTILITA": "Utilita Energy", "NPOWER": "Npower", "SHELL": "Shell Energy", "SEFE": "SEFE Energy",
 }
 
 # Book columns, in the order written to each JSON book (all-empty columns are dropped per book)
@@ -553,7 +554,11 @@ def native_loads(name, data, today):
     skipped = df.attrs.get("skipped", 0)
     fdate = file_date(name)
     version = fdate.isoformat() if fdate else None
-    quote_by = ((fdate or dt.date.fromisoformat(today)) + dt.timedelta(days=NATIVE_QUOTE_DAYS)).isoformat()
+    quote_days = df.attrs.get("quote_days", NATIVE_QUOTE_DAYS)
+    quote_by = ((fdate or dt.date.fromisoformat(today)) + dt.timedelta(days=quote_days)).isoformat()
+    if version is None:  # e.g. Europa_Flat_File_V109.xlsx
+        m = re.search(r"_(V\d+)\b", os.path.basename(name), re.I)
+        version = m.group(1).upper() if m else None
     loads = []
     for (sup, fuel, ctype), g in df.groupby(["supplier", "fuel", "contract_type"], dropna=False):
         rows = []
@@ -570,7 +575,7 @@ def native_loads(name, data, today):
             notes.append(f"{unpriced} rows on meter types the card can't price yet (night only / winter evening)")
         if skipped:
             notes.append(f"{skipped} end-of-curve (EOC) rows in the file left out")
-        loads.append((sup, ctype, fuel, rows, quote_by, version, version, errors, notes))
+        loads.append((sup, ctype, fuel, rows, quote_by, fdate.isoformat() if fdate else None, version, errors, notes))
     return loads
 
 
