@@ -90,3 +90,24 @@ def test_bgl_flat_files():
     if up:  # upgrade-only files have no ACQ/REN rows and are refused
         with pytest.raises(ValueError, match="upgrade"):
             nr.read(up[0])
+
+
+UTILITA = os.environ.get("UTILITA_SAMPLE", "")
+
+
+def test_utilita_detect():
+    assert nr.detect("Europa_Flat_File_V109.xlsx") == "utilita_europa"
+    assert nr.detect("Commercial_Prices_Europa_X_V109.xlsx") == "utilita_europa"
+    assert nr.detect("CE_GPB_Pre-Pay_Flat_File_01-12-2026.xlsb") == "industry_flat"
+
+
+@pytest.mark.skipif(not os.path.exists(UTILITA), reason="no Utilita sample")
+def test_utilita_europa():
+    df = nr.read(UTILITA)
+    assert nr.problems(df) == []
+    assert len(df) == 210  # base (uplift 0) rows only
+    assert set(df["supplier"]) == {"Utilita Energy"}
+    e = df[df["fuel"] == "E"]
+    assert e["aq_max"].max() == 50000
+    assert e[e["rate_type"] == "ew"]["profile"].isna().all()  # sold to profile classes 3 and 4
+    assert set(df["term"]) == {12, 24, 36}
